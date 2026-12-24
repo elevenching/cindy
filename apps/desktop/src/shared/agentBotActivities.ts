@@ -59,7 +59,7 @@ export interface AgentBotGoalLoopSummary {
   rootId: string;
   sourceInputId: string;
   requirement: 'deliver' | 'closeout' | 'closeout_and_archive';
-  state: 'waiting_delivery' | 'deciding' | 'closing' | 'waiting_user' | 'satisfied' | 'cancelled';
+  state: 'waiting_delivery' | 'deciding' | 'closing' | 'waiting_system' | 'waiting_user' | 'satisfied' | 'cancelled';
   phase: string;
   attempts: number;
   closeoutAttempts: number;
@@ -117,6 +117,8 @@ export type AgentBotActivityArchiveResult = 'ok' | 'busy' | 'changed' | 'pending
 export type AgentBotCloseoutReason =
   | 'delivery'
   | 'busy'
+  | 'automation'
+  | 'pending_decision'
   | 'viewed'
   | 'draft'
   | 'remote_viewed'

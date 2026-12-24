@@ -194,7 +194,7 @@ import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from 
 import { bindGoal, canBindGoal, deliverySourcesVisible, followUpAgentBotGoals } from './agentBotGoalFollowUpCore.js';
 import {
   createAgentBotGoalLoopRuntime, ensureAgentBotGoalLoop, goalLoopExecutionKey, goalLoopReviewPrompt, readAgentBotGoalLoopDecision, goalLoopRetryTarget, goalExecutionState, sameGoalDecisionFacts,
-  listOpenAgentBotGoalLoops, readAgentBotGoalLoop, reconcileWaitingGoalReceipts, GOAL_RECEIPT_CHECK_MS,
+  isRecoverableSystemWait, listOpenAgentBotGoalLoops, readAgentBotGoalLoop, reconcileWaitingGoalReceipts, GOAL_RECEIPT_CHECK_MS,
   type AgentBotGoalLoop, type AgentBotGoalLoopBlocker, type AgentBotGoalLoopCloseoutOutcome,
   type AgentBotGoalLoopFacts, type AgentBotGoalLoopRetryOutcome, type AgentBotGoalLoopExecutionState,
 } from './agentBotGoalLoop.js';
@@ -21460,6 +21460,39 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     goalLoopHints.clear();
   });
 
+  const resumeRestoredGoalRequest = async (owner: BuddyOwner, parent: string, loop: AgentBotGoalLoop) => {
+    const { rootId, sourceInputId } = loop;
+    if (loop.state !== 'waiting_delivery' || loop.requirement === 'deliver' || loop.progress.attempts
+      || closeoutSessionBusy(parent)) return;
+    const goal = (await visibleDuplexGoals(owner, parent, rootId)).at(-1);
+    const direct = goal?.target.directSession;
+    if (!goal || goal.id !== sourceInputId || goal.mixed || !direct || !('sessionId' in direct)
+      || goal.target.intent || goal.target.pendingControl || goal.target.keepOpen || goal.missingInstruction
+      || goal.target.state !== 'completed' || goal.target.followUp?.state !== 'active'
+      || !goal.target.afterDeliveryPending || goal.target.afterDelivery !== loop.requirement
+      || goal.target.afterDeliveryPermission !== loop.permissionMode || closeoutSessionBusy(direct.sessionId)
+      || isSessionSharedTaskActive(direct.sessionId)) return;
+    const start = await readLocalBuddy(owner, parent);
+    const session = await getSessionRowSnapshot(direct.sessionId);
+    if (!start.duplex || start.session.planModeEnabled || start.session.permissionMode === 'plan'
+      || (start.session.permissionMode ?? null) !== loop.permissionMode || session?.status !== 'active'
+      || session.remoteHostId || session.agentDeviceId) return;
+    const projects = await buddyActivities.listDuplexProjects(parent, buddyReceiptPorts(owner), { rootId, exhaustive: true });
+    const task = projects.findLast(project => project.sessionId === direct.sessionId);
+    if (!task?.manualClosedAt || task.manualClosedAt >= loop.createdAt
+      || projects.some(project => project.inputIds.includes(sourceInputId))) return;
+    const material = await readAgentBotCloseoutMaterial(owner, { sessionId: parent, rootId,
+      botId: start.botId, clearedAt: start.session.clearedAt, inputId: sourceInputId });
+    if (!material?.authoredText?.trim() || material.files.length || goal.missingAttachmentIds?.length) return;
+    const latest = await readAgentBotGoalLoop(owner, parent, rootId);
+    if (latest?.state !== 'waiting_delivery' || latest.sourceInputId !== sourceInputId
+      || await hasBlockingCloseoutInput(owner, parent, rootId, start.session.clearedAt, sourceInputId, true)) return;
+    const forward = agentBotExecutionRequest([goal], '', material.background?.messages, material.background?.originals);
+    await buddyActivities.appendDuplexGoals({ id: task.activityId, parentSessionId: parent, childSessionId: direct.sessionId,
+      rootId, inputIds: [sourceInputId], sourceClientId: sourceInputId }, forward.message, buddyReceiptPorts(owner, forward.context),
+      undefined, { direct: true, expectedRevision: task.view.revision });
+  };
+
   const readGoalLoopFacts = async (owner: BuddyOwner, parent: string, rootId: string,
     loop: AgentBotGoalLoop): Promise<AgentBotGoalLoopFacts> => {
     const start = await readLocalBuddy(owner, parent);
@@ -21527,6 +21560,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       closeoutBlockers.push({ code: 'closeout_continuation_active' });
       intermediateStates.push('closeout_continuation_active');
     }
+    const linkedSchedules = executionState === 'delivered' && loop.requirement !== 'deliver' && load.projects.length
+      ? await owner.db.select({ sessionId: schedules.targetSessionId, recurring: schedules.recurring, manual: schedules.manual })
+        .from(schedules).where(and(eq(schedules.status, 'active'),
+          inArray(schedules.targetSessionId, load.projects.map(project => project.sessionId)))) : [];
+    const scheduled = linkedSchedules.find(entry => !entry.recurring && !entry.manual);
+    const persistent = linkedSchedules.find(entry => entry.recurring || entry.manual);
+    if (persistent?.sessionId) closeoutBlockers.push({ code: 'recurring', sessionId: persistent.sessionId });
     const busyLane = Boolean(load.item?.sessionId && closeoutSessionBusy(load.item.sessionId));
     const busy = load.projects.some(project => closeoutSessionBusy(project.sessionId)) || busyLane;
     const unroutedInputs = await hasBlockingCloseoutInput(owner, parent, rootId, clearedAt, loop.sourceInputId, true);
@@ -21561,6 +21601,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(target?.state && { targetState: target.state }),
       archived: Boolean(root && readAgentBotArchiveTime(root.agentMeta, rootId) !== null),
       busy,
+      ...(scheduled?.sessionId && { scheduledWait: { code: 'automation', sessionId: scheduled.sessionId,
+        detail: t('bots.activity.closeoutReason.automation') } }),
       unroutedInputs,
       planMode,
       permissionMatches,
@@ -21649,7 +21691,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       owner: { db: owner.db, client: owner.client, assertCurrent: owner.assertCurrent },
       sessionId: parent,
       signal: controller.signal,
-      messages: { verification: t('bots.activity.goalNeedsVerification'), limit: t('bots.activity.goalReviewLimit'),
+      messages: { systemWait: t('bots.activity.waitingSystemHint'), verification: t('bots.activity.goalNeedsVerification'), limit: t('bots.activity.goalReviewLimit'),
         retryFailed: t('bots.activity.closeoutFailure.interrupted'), changed: t('bots.activity.closeoutFailure.changed'),
         failed: t('bots.activity.closeoutFailure.inspection') },
       facts: async ({ rootId, loop }) => await readGoalLoopFacts(owner, parent, rootId, loop),
@@ -21712,7 +21754,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const root = await readAgentBotActivityRoot(owner.db, parent, loop.rootId);
         if (!root || readAgentBotArchiveTime(root.agentMeta, loop.rootId) !== null) return;
         const blocker = loop.progress.blockers?.[0]?.code;
-        const reason = blocker && ['runtime', 'delivery', 'busy', 'recycle', 'protected', 'unverified', 'files',
+        const reason = loop.state === 'waiting_system' ? text : blocker && ['recurring', 'pending_decision', 'automation', 'runtime', 'delivery', 'busy', 'recycle', 'protected', 'unverified', 'files',
           'viewed', 'draft', 'remote_viewed', 'window_unready', 'unarchived', 'team', 'shared', 'remote', 'other_goal', 'follow_up'].includes(blocker)
           ? t('bots.activity.closeoutReason.' + blocker)
           : blocker === 'inspection' ? t('bots.activity.closeoutFailure.inspection')
@@ -21727,7 +21769,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const notice = [title, task ? sessionLink(task.sessionId, task.title) : undefined, reason].filter(Boolean).join('\n\n');
         await owner.publish(parent, key, notice, async () => {
           const current = await readAgentBotGoalLoop(owner, parent, loop.rootId);
-          if (current?.sourceInputId !== loop.sourceInputId || current.state !== 'waiting_user'
+          if (current?.sourceInputId !== loop.sourceInputId || current.state !== loop.state
             || current.progress.decisionKey !== loop.progress.decisionKey) return false;
           return !facts || sameGoalDecisionFacts(facts, await readGoalLoopFacts(owner, parent, loop.rootId, current));
         }, loop.sourceInputId,
@@ -22038,6 +22080,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const root = await readAgentBotActivityRoot(owner.db, row.parent, row.rootId);
         owner.assertCurrent();
         if (!root || readAgentBotArchiveTime(root.agentMeta, row.rootId) !== null) continue;
+        const loop = await readAgentBotGoalLoop(owner, row.parent, row.rootId);
+        if (loop && isRecoverableSystemWait(loop)) {
+          goalLoopRuntimeFor(owner, row.parent).scheduleDelayed(row.rootId, 500);
+          continue;
+        }
         const lifecycle = readAgentBotLifecycle(root.agentMeta, row.rootId);
         if (lifecycle?.phase !== 'failed'
           || (!lifecycle.blockers?.length && lifecycle.error !== 'closeout_required')) continue;
@@ -22140,6 +22187,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     blockers: ArchivedGoalLeftoverBlocker[]) => {
     if (blockers.some(blocker => blocker.code === 'follow_up')) {
       for (const session of entry.sessions) {
+        if (!blockers.some(blocker => blocker.sessionId === session.sessionId && blocker.code === 'follow_up')) continue;
         await reopenAgentBotGoalsForDirectInput(owner, session.sessionId).catch(() => undefined);
       }
       triggerGoalLoop(owner, entry.parent, entry.rootId);
@@ -24649,7 +24697,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     const openGoalLoops = await listOpenAgentBotGoalLoops(owner.db).catch(() => []);
     for (const entry of openGoalLoops) {
-      if (entry.loop.state === 'waiting_user') continue;
+      if (entry.loop.state === 'waiting_user' && !isRecoverableSystemWait(entry.loop)) continue;
+      await resumeRestoredGoalRequest(owner, entry.sessionId, entry.loop)
+        .catch(() => log.warn('Agent Bot restored assignment recovery deferred'));
       goalLoopRuntimeFor(owner, entry.sessionId).schedule(entry.rootId);
     }
     const recentGroups = await owner.db.selectDistinct({ parent: messages.sessionId, rootId: duplexRoot })

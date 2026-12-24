@@ -16677,6 +16677,8 @@
       "archiveBusy": "This activity is running, queued, or waiting for input.",
       "archiveConfirmed": "Checking the goal and verification results. Once complete, resources will be cleaned up and the goal archived.",
       "superseded": "Completed in a later session. Original record kept.",
+      "waitingSystem": "Waiting for system",
+      "waitingSystemHint": "Closeout resumes automatically when background work ends. No action needed.",
       "goalNeedsVerification": "The goal is incomplete or lacks verification results. Continue working on it?",
       "goalReviewLimit": "The goal is still incomplete after three reviews. Continue?",
       "archiveChanged": "The activity changed. Check its current state and try again.",
@@ -16711,6 +16713,9 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Unregistered resources were retained because ownership could not be verified.",
       "closeoutReason": {
+        "automation": "Closeout resumes automatically after the scheduled check. No action needed.",
+        "recurring": "Move or stop the ongoing schedule before closing.",
+        "pending_decision": "Open the conversation and answer the pending question before closing.",
         "unmerged": "The branch has not been merged. The worktree and branch have been kept.",
         "runtime": "Runtime exit is still unconfirmed. Continue finishing to retry.",
         "delivery": "Delivery or evidence is unavailable",

@@ -16596,6 +16596,8 @@
       "archiveBusy": "実行中、キュー内、または入力待ちのためアーカイブできません。",
       "archiveConfirmed": "目標と検証結果を確認中です。達成を確認後、リソースを解放して目標をアーカイブします。",
       "superseded": "後続のタスクで完了しました。元の記録は保持されます。",
+      "waitingSystem": "システム待ち",
+      "waitingSystemHint": "バックグラウンド処理が終わると自動で終了処理を再開します。操作は不要です。",
       "goalNeedsVerification": "目標が未達成か、検証結果が不足しています。続けますか？",
       "goalReviewLimit": "3 回確認しましたが目標は未達成です。続けますか？",
       "archiveChanged": "アクティビティが更新されました。最新の状態を確認して再試行してください。",
@@ -16630,6 +16632,9 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "未登録のリソースは所有者を確認できなかったため保持しました。",
       "closeoutReason": {
+        "automation": "予約された確認の後、自動で終了処理を再開します。操作は不要です。",
+        "recurring": "継続中のスケジュールを移動または停止してください。",
+        "pending_decision": "会話を開いて保留中の質問に回答してください。",
         "unmerged": "ブランチが未マージのため、作業ツリーとブランチを保持しています",
         "runtime": "インスタンスの終了をまだ確認できません。終了処理を再開して再試行してください。",
         "delivery": "成果物または証跡を確認できません",

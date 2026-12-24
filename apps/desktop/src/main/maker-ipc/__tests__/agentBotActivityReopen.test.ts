@@ -115,3 +115,11 @@ it('reopens an archived goal when the user adds work in its task, and does not r
   expect(meta.buddyParallel.targets[0].state).toBe('running');
   expect(meta.agentBotArchivedAt).toBeUndefined();
 });
+
+it('removes a previous archive seal only when a new direct input reopens the execution', async () => {
+  seedRoot();
+  sqlite.prepare("UPDATE bot_delegations SET context_refs_json=json_set(context_refs_json,'$.manualClosedAt',123)").run();
+  await reopenAgentBotGoalsForDirectInput(owner(), 'exec-1');
+  expect(sqlite.prepare("SELECT json_extract(context_refs_json,'$.manualClosedAt') AS closed FROM bot_delegations").get())
+    .toEqual({ closed: null });
+});

@@ -8,6 +8,7 @@ export type GoalStatusKind =
   | 'running'
   | 'reviewing'
   | 'retrying'
+  | 'waiting_system'
   | 'pending_delivery'
   | 'blocked'
   | 'execution_failed'
@@ -61,7 +62,7 @@ export function extractGoalProjects(item: AgentBotActivityItem): GoalProjectRef[
 }
 
 export function isCloseoutBlocked(item: AgentBotActivityItem): boolean {
-  if (item.archivedAt !== undefined) return false;
+  if (item.archivedAt !== undefined || item.goalLoop?.state === 'waiting_system') return false;
   if (item.lifecycle?.phase === 'failed') return true;
   if (item.closeoutInProgress) return false;
   const closeout = item.closeout;
@@ -84,6 +85,7 @@ export function isTaskUnfinishedPhase(phase: BuddyActivityPhase): boolean {
 
 export function resolveGoalStatusKind(item: AgentBotActivityItem): GoalStatusKind {
   if (item.archivedAt !== undefined) return 'archived';
+  if (item.goalLoop?.state === 'waiting_system' && item.followUp?.state !== 'paused') return 'waiting_system';
   if (isCloseoutBlocked(item)) return 'blocked';
   if (isLifecycleTransitioning(item)) return 'pending_delivery';
   if (item.followUp?.state === 'paused') return 'paused';
@@ -120,6 +122,7 @@ export function goalStatusTone(kind: GoalStatusKind): GoalStatusTone {
       return 'danger';
     case 'reviewing':
     case 'retrying':
+    case 'waiting_system':
     case 'pending_delivery':
       return 'review';
     case 'running':
@@ -166,6 +169,7 @@ export function goalFilterBucketFor(kind: GoalStatusKind): Exclude<GoalFilterBuc
     case 'running':
     case 'reviewing':
     case 'retrying':
+    case 'waiting_system':
     case 'pending_delivery':
       return 'progress';
   }
@@ -207,6 +211,8 @@ export function goalStatusLabelKey(kind: GoalStatusKind): string {
       return 'bots.activity.statusLabels.reviewing';
     case 'retrying':
       return 'bots.activity.statusLabels.retrying';
+    case 'waiting_system':
+      return 'bots.activity.waitingSystem';
     case 'pending_delivery':
       return 'bots.activity.statusLabels.pendingDelivery';
     case 'blocked':
@@ -263,6 +269,7 @@ export function goalStatusExplanationKey(item: AgentBotActivityItem): string {
   if (kind === 'execution_failed') return 'bots.activity.statusHints.executionFailed';
   if (kind === 'paused') return 'bots.activity.statusHints.paused';
   if (kind === 'retrying') return 'bots.activity.statusHints.retrying';
+  if (kind === 'waiting_system') return 'bots.activity.waitingSystemHint';
   if (kind === 'pending_delivery') return item.goalLoop?.state === 'waiting_delivery' && !isLifecycleTransitioning(item)
     ? 'bots.activity.statusLabels.pendingDelivery' : 'bots.activity.statusHints.pendingDelivery';
   if (kind === 'waiting') return 'bots.activity.statusHints.waiting';
@@ -278,6 +285,7 @@ export function goalStatusExplanationKey(item: AgentBotActivityItem): string {
 
 export function goalLatestBrief(item: AgentBotActivityItem): string {
   const loopSummary = item.goalLoop?.summary?.trim();
+  if (item.goalLoop?.state === 'waiting_system' && loopSummary) return loopSummary;
   const followSummary = item.followUp?.summary?.trim();
   const resultSummary = item.executionResult?.summary?.trim();
   const latestProgress = item.projects.findLast(project => project.progress?.trim())?.progress?.trim();
@@ -302,10 +310,15 @@ export function buildGoalDeliverySteps(item: AgentBotActivityItem): GoalDelivery
   const kind = resolveGoalStatusKind(item);
   const allTasksEnded = item.projects.length > 0 && item.projects.every(project => project.phase === 'completed');
   const closeoutCompleted = item.closeout?.phase === 'completed' && item.closeout.goalStatus !== 'incomplete';
+  if (kind === 'waiting_system') {
+    return [
+      { id: 'verified', labelKey: 'bots.activity.deliverySteps.tasksEnded', state: 'done' },
+      { id: 'delivery', labelKey: 'bots.activity.deliverySteps.projectDelivery', state: 'done' },
+      { id: 'archived', labelKey: 'bots.activity.deliverySteps.verifyAndArchive', state: 'pending' },
+    ];
+  }
   if (kind === 'blocked') {
-    const pending = item.closeout?.items.filter(entry => entry.state === 'pending') ?? [];
-    const cleanupOnly = allTasksEnded && item.closeout?.goalStatus === 'completed' && pending.length > 0
-      && pending.every(entry => entry.reason && ['recycle', 'runtime', 'unarchived'].includes(entry.reason));
+    const cleanupOnly = item.closeout?.goalStatus === 'completed';
     return [
       {
         id: 'verified',

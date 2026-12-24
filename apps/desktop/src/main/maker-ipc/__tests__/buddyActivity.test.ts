@@ -5322,3 +5322,27 @@ it('shows the current public conclusion after a historical failure without leaki
   post('accepted', 'B', 'delivery', 7);
   expect((await read()).latestResult?.clientId).toBe('accepted');
 });
+
+it('accepts only a newer scoped request on an open goal after historical closeout', async () => {
+  const f = fixture();
+  const send = vi.fn(async ({ childSessionId }: { childSessionId: string }) => ({ ok: true as const, targetSessionId: childSessionId }));
+  const activity = mustRead(await f.service.run({ sessionId: 'lead', requestId: 'A', parallelReplyToClientId: 'A',
+    duplex: { rootId: 'A', inputIds: ['A'], direct: true } },
+  { action: 'dispatch', key: 'work', title: 'Work', message: 'Do A' }, f.ports));
+  sqlite.prepare("UPDATE bot_delegations SET context_refs_json=json_set(context_refs_json,'$.manualClosedAt',123) WHERE child_session_id=?")
+    .run(activity.sessionId);
+  const ports = { ...f.ports, directRootOpen: async () => true, sendDuplexContinuation: send };
+  const append = () => f.service.appendDuplexGoals({ id: activity.id, parentSessionId: 'lead', childSessionId: activity.sessionId,
+    rootId: 'A', inputIds: ['B'], sourceClientId: 'B' }, 'Check B', ports, undefined, { direct: true, expectedRevision: activity.revision });
+  expect(await append()).toBe(false);
+  sqlite.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES ('B','lead','B','user','{}',?,100)")
+    .run(JSON.stringify({ buddyParallel: { surface: 'agent-duplex', rootId: 'A', state: 'completed',
+      targets: [{ rootId: 'A', state: 'completed', instruction: 'Check B', directSession: { sessionId: activity.sessionId } }] } }));
+  expect(await append()).toBe(false);
+  sqlite.prepare("UPDATE messages SET created_at=200 WHERE id='B'").run();
+  expect(await append()).toBe(true);
+  expect(await append()).toBe(false);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await f.service.listDuplexProjects('lead', ports, { rootId: 'A' }))
+    .toMatchObject([{ inputIds: ['B'], manualClosedAt: undefined }]);
+});

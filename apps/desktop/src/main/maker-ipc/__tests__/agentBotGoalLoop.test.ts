@@ -279,12 +279,12 @@ it('retries host-intermediate closeout states and stops on real blockers', async
   await runtime.runtime.advance(ROOT);
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'closing', progress: { closeoutAttempts: 1 } });
   await runtime.runtime.advance(ROOT);
-  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'closing', progress: { closeoutAttempts: 2 } });
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'waiting_system', progress: { closeoutAttempts: 1 } });
   await runtime.runtime.advance(ROOT);
   expect(review).toHaveBeenCalledTimes(1);
   expect(closeout).toHaveBeenCalledTimes(3);
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'satisfied' });
-  expect(runtime.publish).not.toHaveBeenCalled();
+  expect(runtime.publish).toHaveBeenCalledTimes(1);
 });
 
 it('stops after bounded intermediate closeout retries and asks the user once', async () => {
@@ -892,7 +892,7 @@ it('still blocks real closeout blockers after a delivered archive failure', asyn
 it('retries transient runtime busy after delivery and archives without user intervention', async () => {
   insertGoal({ afterDelivery: 'closeout_and_archive' });
   await seedLoop();
-  const facts = deliveredFacts({ busy: true, executionKey: 'exec-runtime-busy' });
+  const facts = deliveredFacts({ busy: false, executionKey: 'exec-runtime-busy' });
   const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '运行时即将退出，重试收尾。' }));
   const closeout = vi.fn()
     .mockResolvedValueOnce({ status: 'failed' as const, archived: false,
@@ -902,9 +902,9 @@ it('retries transient runtime busy after delivery and archives without user inte
   await runtime.runtime.advance(ROOT);
   expect(closeout).toHaveBeenCalledTimes(1);
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
-    state: 'closing', progress: { closeoutAttempts: 1 },
+    state: 'waiting_system', progress: { closeoutAttempts: 0 },
   });
-  expect(runtime.publish).not.toHaveBeenCalled();
+  expect(runtime.publish).toHaveBeenCalledTimes(1);
   await runtime.runtime.advance(ROOT);
   expect(review).toHaveBeenCalledTimes(1);
   expect(closeout).toHaveBeenCalledTimes(2);
@@ -914,7 +914,7 @@ it('retries transient runtime busy after delivery and archives without user inte
   });
 });
 
-it('stops retrying persistent runtime busy after the bounded closeout budget and asks the user once', async () => {
+it('keeps the full retry budget while waiting for idle and notifies once', async () => {
   insertGoal({ afterDelivery: 'closeout_and_archive' });
   await seedLoop();
   const facts = deliveredFacts({ busy: true, executionKey: 'exec-runtime-busy-persistent' });
@@ -925,11 +925,11 @@ it('stops retrying persistent runtime busy after the bounded closeout budget and
   for (let index = 0; index < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS + 1; index++) {
     await runtime.runtime.advance(ROOT);
   }
-  expect(closeout).toHaveBeenCalledTimes(MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS);
+  expect(closeout).not.toHaveBeenCalled();
   expect(review).toHaveBeenCalledTimes(1);
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
-    state: 'waiting_user',
-    progress: { phase: 'waiting_user', blockers: [expect.objectContaining({ code: 'busy' })] },
+    state: 'waiting_system',
+    progress: { phase: 'waiting_system', closeoutAttempts: 0, blockers: [expect.objectContaining({ code: 'busy' })] },
   });
   expect(runtime.publish).toHaveBeenCalledTimes(1);
   expect(runtime.publish).toHaveBeenCalledWith(expect.objectContaining({ text: expect.not.stringContaining('已归档') }));
@@ -1242,4 +1242,45 @@ it.each(['deliver', 'wait_user'] as const)('reconciles interrupted work without 
   await reconcileWaitingGoalReceipts(owner(), { schedule, recover, now: seed.updatedAt + GOAL_RECEIPT_CHECK_MS, busy: () => false });
   expect(schedule).toHaveBeenCalledTimes(decision === 'deliver' ? 1 : 0);
   expect(recover).toHaveBeenCalledTimes(decision === 'deliver' ? 1 : 0);
+});
+
+it('resumes a one-shot check after restart without re-reviewing or spending retries', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = baseFacts({ scheduledWait: { code: 'automation', sessionId: 'exec', detail: 'Waiting for scheduled check' } });
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: 'Reviewed' }));
+  const closeout = vi.fn(async () => ({ status: 'archived' as const, archived: true }));
+  const ports = { facts: async () => facts, review, closeout };
+  const first = runtimeFor(ports);
+  await first.runtime.advance(ROOT);
+  await first.runtime.advance(ROOT);
+  expect(first.publish).toHaveBeenCalledTimes(1);
+  expect(closeout).not.toHaveBeenCalled();
+  const loop = (await readAgentBotGoalLoop(owner(), 'lead', ROOT))!;
+  expect(loop).toMatchObject({ state: 'waiting_system', progress: { closeoutAttempts: 0 } });
+  const schedule = vi.fn();
+  await reconcileWaitingGoalReceipts(owner(), { now: 100000, busy: () => false, recover: vi.fn(), schedule });
+  expect(schedule).toHaveBeenCalledWith('lead', ROOT);
+  await writeAgentBotGoalLoop(owner(), 'lead', ROOT, { ...loop, state: 'waiting_user',
+    progress: { ...loop.progress, phase: 'waiting_user', closeoutAttempts: 3, blockers: [{ code: 'busy' }] } });
+  facts.scheduledWait = undefined;
+  await runtimeFor(ports).runtime.advance(ROOT);
+  expect(review).toHaveBeenCalledTimes(1);
+  expect(closeout).toHaveBeenCalledWith(expect.objectContaining({ attempt: 0 }));
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'satisfied' });
+});
+
+it.each(['recurring', 'pending_decision', 'files'])('keeps %s in user control', async code => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = baseFacts({ closeoutBlockers: [{ code }] });
+  const closeout = vi.fn();
+  const { runtime } = runtimeFor({ facts: async () => facts, closeout,
+    review: async () => JSON.stringify({ action: 'closeout_and_archive', summary: 'Reviewed' }) });
+  await runtime.advance(ROOT);
+  const schedule = vi.fn();
+  await reconcileWaitingGoalReceipts(owner(), { now: 100000, busy: () => false, recover: vi.fn(), schedule });
+  expect(schedule).not.toHaveBeenCalled();
+  expect(closeout).not.toHaveBeenCalled();
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'waiting_user' });
 });

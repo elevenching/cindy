@@ -16827,6 +16827,8 @@
       "archiveBusy": "Esta atividade está em execução, em fila de espera ou aguarda uma resposta.",
       "archiveConfirmed": "A verificar o objetivo e os resultados. Após a conclusão, os recursos serão libertados e o objetivo será arquivado.",
       "superseded": "Concluída por uma tarefa posterior. Registo original mantido.",
+      "waitingSystem": "A aguardar o sistema",
+      "waitingSystemHint": "O encerramento continuará automaticamente após o trabalho em segundo plano.",
       "goalNeedsVerification": "O objetivo ainda não foi atingido ou faltam resultados da verificação. Continuar?",
       "goalReviewLimit": "O objetivo continua pendente após três revisões. Continuar?",
       "archiveChanged": "A atividade mudou. Verifique o estado atual e tente novamente.",
@@ -16861,6 +16863,9 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Os recursos sem registo foram preservados porque não foi possível verificar a sua atribuição.",
       "closeoutReason": {
+        "automation": "O encerramento continuará automaticamente após a verificação agendada.",
+        "recurring": "Mova ou interrompa o agendamento antes de encerrar.",
+        "pending_decision": "Abra a conversa e responda à pergunta pendente.",
         "unmerged": "O ramo ainda não foi integrado. A worktree e o ramo foram mantidos.",
         "runtime": "O fim da instância ainda não foi confirmado. Continue o encerramento para tentar novamente.",
         "delivery": "Entrega ou comprovativo indisponível",

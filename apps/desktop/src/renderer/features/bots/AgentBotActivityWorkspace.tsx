@@ -62,7 +62,7 @@ export function AgentBotCloseoutProgress({ item, working }: { item: AgentBotActi
     && ['pending', 'cleaning', 'archiving'].includes(lifecycle.phase);
   const lifecycleFailed = item.archivedAt === undefined && lifecycle?.phase === 'failed';
   const legacyProtected = receipt?.items.some(entry => entry.state === 'retained' && entry.reason === 'protected') ?? false;
-  if (item.archivedAt !== undefined || (!inProgress && !lifecyclePending && !lifecycleFailed
+  if (item.goalLoop?.state === 'waiting_system' || item.archivedAt !== undefined || (!inProgress && !lifecyclePending && !lifecycleFailed
     && (!receipt || receipt.phase === 'completed' && !legacyProtected))) return null;
   const issues = receipt?.items.filter(entry => entry.state === 'pending'
     || (entry.state === 'retained' && entry.reason === 'protected')) ?? [];

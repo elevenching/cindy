@@ -16596,6 +16596,8 @@
       "archiveBusy": "此事方行、候辦或待處，未可藏。",
       "archiveConfirmed": "方核其事，既驗則清理歸檔。",
       "superseded": "後務已成，舊錄仍存",
+      "waitingSystem": "待系統",
+      "waitingSystemHint": "後臺事畢，自續收尾，無須干預。",
       "goalNeedsVerification": "事未竟或未驗，續之乎？",
       "goalReviewLimit": "三驗未竟，續之乎？",
       "archiveChanged": "此事已變，察其近況而後試。",
@@ -16630,6 +16632,9 @@
       "lifecycleReceiptFailed": "目標已歸檔，但回執尚未送達。可重試。",
       "closeoutUnregistered": "未錄之物，歸屬未明，故留之。",
       "closeoutReason": {
+        "automation": "定時查驗畢，自續收尾，無須干預。",
+        "recurring": "請先遷移或停止常設計畫。",
+        "pending_decision": "請入對話答所問。",
         "unmerged": "分支未合， worktree 與分支俱留",
         "runtime": "運行之例尚未驗退，可續收束以再試。",
         "delivery": "交付之物或據不可閱",

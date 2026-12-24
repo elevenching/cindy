@@ -16827,6 +16827,8 @@
       "archiveBusy": "Cette activité est en cours, en file d’attente ou attend une réponse.",
       "archiveConfirmed": "Vérification de l’objectif et des résultats en cours. Une fois l’objectif atteint, les ressources seront libérées et l’objectif archivé.",
       "superseded": "Une tâche ultérieure a pris le relais. Historique conservé.",
+      "waitingSystem": "En attente du système",
+      "waitingSystemHint": "La clôture reprendra automatiquement à la fin des opérations en arrière-plan.",
       "goalNeedsVerification": "L’objectif reste à atteindre ou il manque des résultats de vérification. Continuer ?",
       "goalReviewLimit": "L’objectif reste à atteindre après trois vérifications. Continuer ?",
       "archiveChanged": "L’activité a changé. Vérifiez son état actuel, puis réessayez.",
@@ -16861,6 +16863,9 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Les ressources non enregistrées ont été conservées, faute de pouvoir vérifier leur attribution.",
       "closeoutReason": {
+        "automation": "La clôture reprendra automatiquement après le contrôle prévu.",
+        "recurring": "Déplacez ou arrêtez la planification avant de clôturer.",
+        "pending_decision": "Ouvrez la conversation et répondez à la question en attente.",
         "unmerged": "La branche n’a pas encore été fusionnée. L’arbre de travail et la branche sont conservés.",
         "runtime": "L’arrêt de l’instance n’est pas confirmé. Poursuivez la clôture pour réessayer.",
         "delivery": "Livraison ou justificatif indisponible",

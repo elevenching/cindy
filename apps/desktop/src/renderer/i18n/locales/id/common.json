@@ -16657,6 +16657,8 @@
       "archiveBusy": "Aktivitas ini sedang berjalan, dalam antrean, atau menunggu masukan.",
       "archiveConfirmed": "Memeriksa tujuan dan hasil verifikasi. Setelah selesai, sumber daya akan dilepas dan tujuan diarsipkan.",
       "superseded": "Diselesaikan oleh tugas berikutnya. Catatan asli disimpan.",
+      "waitingSystem": "Menunggu sistem",
+      "waitingSystemHint": "Penutupan berlanjut otomatis setelah pekerjaan latar selesai.",
       "goalNeedsVerification": "Tujuan belum tercapai atau hasil verifikasi belum tersedia. Lanjutkan?",
       "goalReviewLimit": "Tujuan belum tercapai setelah tiga kali peninjauan. Lanjutkan?",
       "archiveChanged": "Aktivitas telah berubah. Periksa status terbarunya lalu coba lagi.",
@@ -16691,6 +16693,9 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Sumber daya yang tidak terdaftar dipertahankan karena kepemilikannya belum terverifikasi.",
       "closeoutReason": {
+        "automation": "Penutupan berlanjut otomatis setelah pemeriksaan terjadwal.",
+        "recurring": "Pindahkan atau hentikan jadwal sebelum menutup.",
+        "pending_decision": "Buka percakapan dan jawab pertanyaan yang tertunda.",
         "unmerged": "Cabang belum digabungkan. Pohon kerja dan cabang tetap disimpan.",
         "runtime": "Penghentian instans belum dikonfirmasi. Lanjutkan penutupan untuk mencoba lagi.",
         "delivery": "Hasil atau bukti tidak tersedia",

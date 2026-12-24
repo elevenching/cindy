@@ -26,7 +26,7 @@ interface ArchiveRow extends ArchiveCandidateRow {
 type ArchiveOutcome = 'archived' | 'deferred' | 'ineligible';
 export type BuddyArchiveDeferReason = 'busy' | 'viewed' | 'draft' | 'remote_viewed' | 'window_unready';
 export type BuddyArchiveBlockerReason =
-  | 'busy' | 'team' | 'shared' | 'remote' | 'other_goal' | 'follow_up' | 'protected' | 'unverified';
+  | 'busy' | 'automation' | 'pending_decision' | 'team' | 'shared' | 'remote' | 'other_goal' | 'follow_up' | 'protected' | 'unverified';
 export type ArchiveOutcomeDetail =
   | { outcome: 'archived' | 'ineligible' }
   | { outcome: 'deferred'; reason: BuddyArchiveDeferReason; detail: string };
@@ -140,12 +140,13 @@ export async function inspectDeliveredBuddyArchiveDetail(
   if (readProtectionDetail(request, ports) === 'restored') return { state: 'ineligible', reason: 'protected', detail: 'restored' };
   if (reason === 'managed') return { state: 'ineligible', reason: 'protected', detail: 'managed' };
   if (reason === 'unknown' && !row.attached) return { state: 'ineligible', reason: row.remoteHostId || row.agentDeviceId ? 'remote' : 'unverified', detail: 'unknown_owner' };
+  if (row.pendingDecision) return { state: 'deferred', reason: 'busy', detail: 'pending_decision', blocker: 'pending_decision' };
   if (reason) {
     const blocker: BuddyArchiveBlockerReason = reason === 'shared' ? 'shared'
-      : reason === 'viewed' || reason === 'draft' ? 'busy' : 'busy';
+      : reason === 'automation' ? 'automation' : reason === 'goal' ? 'other_goal'
+        : reason === 'pinned' || reason === 'worktree' ? 'protected' : 'busy';
     return { state: 'deferred', reason: 'busy', detail: 'eligibility:' + reason, blocker };
   }
-  if (row.pendingDecision) return { state: 'deferred', reason: 'busy', detail: 'pending_decision', blocker: 'busy' };
   if ((row.snoozedUntil ?? 0) > Date.now()) return { state: 'deferred', reason: 'busy', detail: 'snoozed', blocker: 'busy' };
   if (!await ports.restoreQueue(id)) return { state: 'deferred', reason: 'busy', detail: 'queue_unrestored', blocker: 'busy' };
   const beforeProbe = classifyImmediateBlocker(request, ports);

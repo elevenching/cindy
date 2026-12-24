@@ -16678,6 +16678,8 @@
       "archiveBusy": "Diese Aktivität läuft, steht in der Warteschlange oder wartet auf eine Eingabe.",
       "archiveConfirmed": "Ziel und Prüfergebnisse werden geprüft. Nach Abschluss werden Ressourcen freigegeben und das Ziel archiviert.",
       "superseded": "Durch eine spätere Aufgabe erledigt. Verlauf bleibt erhalten.",
+      "waitingSystem": "Warten auf das System",
+      "waitingSystemHint": "Nach Ende der Hintergrundarbeit geht der Abschluss automatisch weiter.",
       "goalNeedsVerification": "Das Ziel ist noch offen oder Prüfergebnisse fehlen. Weiterarbeiten?",
       "goalReviewLimit": "Das Ziel ist nach drei Prüfungen noch offen. Fortfahren?",
       "archiveChanged": "Die Aktivität wurde geändert. Prüfe den aktuellen Stand und versuche es erneut.",
@@ -16712,6 +16714,9 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Nicht registrierte Ressourcen wurden aufbewahrt, da ihre Zuordnung ungeklärt ist.",
       "closeoutReason": {
+        "automation": "Nach der geplanten Prüfung geht der Abschluss automatisch weiter.",
+        "recurring": "Zeitplan vor dem Abschluss verschieben oder stoppen.",
+        "pending_decision": "Unterhaltung öffnen und die offene Frage beantworten.",
         "unmerged": "Der Branch ist noch nicht zusammengeführt. Worktree und Branch bleiben erhalten.",
         "runtime": "Das Ende der Laufzeit ist noch nicht bestätigt. Setze den Abschluss fort, um es erneut zu versuchen.",
         "delivery": "Ergebnis oder Nachweis ist nicht verfügbar",

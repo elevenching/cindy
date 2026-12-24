@@ -44,17 +44,17 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
   const kind = resolveGoalStatusKind(activity);
   const statusLabel = t(goalStatusLabelKey(kind));
   const visualStatus = kind === 'blocked' ? 'error'
-    : kind === 'pending_delivery' || kind === 'retrying' ? 'running'
+    : kind === 'waiting_system' || kind === 'pending_delivery' || kind === 'retrying' ? 'running'
       : agentBotActivityVisualStatus[activity.state];
   const projects = extractGoalProjects(activity);
   const lifecyclePending = !archived && activity.lifecycle !== undefined
     && ['pending', 'cleaning', 'archiving'].includes(activity.lifecycle.phase);
   const lifecycleFailed = !archived && activity.lifecycle?.phase === 'failed';
-  const canClose = !archived && activity.canSupplement;
+  const canClose = !archived && kind !== 'waiting_system' && activity.canSupplement;
   const disabled = Boolean(pending || activity.closeoutInProgress || lifecyclePending);
   const count = activity.executionSessionCount ?? activity.projects.length;
   const result = activity.transcript?.latestResult;
-  const failureReason = activity.state === 'failed' && activity.failureReason
+  const failureReason = kind !== 'waiting_system' && activity.state === 'failed' && activity.failureReason
     ? localizeSubscriptionAccountError(activity.failureReason, t, i18n?.resolvedLanguage ?? i18n?.language) ?? activity.failureReason
     : undefined;
   const hasMenu = canClose || Boolean(activity.sourceClientId || result || onConversation);

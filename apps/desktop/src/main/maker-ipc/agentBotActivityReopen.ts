@@ -24,7 +24,7 @@ function metadataPath(rootId: string, key: 'agentBotArchivedAt' | 'agentBotResto
 
 function reopenContext(context: Record<string, unknown>) {
   const {
-    continuation: _continuation, checkpoint: _checkpoint, heldTerminal: _heldTerminal,
+    manualClosedAt: _manualClosedAt, publication: _publication, continuation: _continuation, checkpoint: _checkpoint, heldTerminal: _heldTerminal,
     currentReply: _currentReply, directHeld: _directHeld, reportHash: _reportHash,
     conclusion: _conclusion, evidence: _evidence, finishedReportAt: _finishedReportAt,
     verificationAssignmentId: _verificationAssignmentId, closeoutContinuation: _closeoutContinuation,
@@ -68,7 +68,7 @@ export async function reopenAgentBotGoalsForDirectInput(owner: ReopenOwner, exec
     const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
     owner.assertCurrent();
     if (!root) continue;
-    const activeDelegation = row.status === 'running' && ['working', 'verifying', 'retrying'].includes(String(context.phase));
+    const activeDelegation = !context.manualClosedAt && row.status === 'running' && ['working', 'verifying', 'retrying'].includes(String(context.phase));
     const targetRunning = root.target.state === 'running' || root.target.state === 'accepted';
     if (activeDelegation && targetRunning) continue;
     const now = Date.now();

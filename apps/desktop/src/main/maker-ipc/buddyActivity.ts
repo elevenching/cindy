@@ -270,7 +270,7 @@ function toView(
     title: row.objective,
     ...(projectPath ? { projectPath } : {}),
     ...(projectName ? { projectName } : {}),
-    phase: ctx.manualClosedAt ? ctx.phase : ctx.startupPaused || waitingForDecision ? 'waiting'
+    phase: ctx.manualClosedAt ? ctx.phase === 'completed' ? 'completed' : 'failed' : ctx.startupPaused || waitingForDecision ? 'waiting'
       : ctx.checkpoint?.routeBlocked || ctx.checkpoint?.interrupted ? 'failed'
       : ctx.duplex && ctx.checkpoint && !ctx.checkpoint.settled ? 'reviewing'
       : ctx.phase === 'completed' && !row.completionDeliveredAt ? 'reviewing' : ctx.publication?.failed ? 'failed' : ctx.phase,
@@ -615,6 +615,12 @@ function activityResult(row: Row, pending: Ports['pending']) {
 async function updateActivity(ports: Pick<ReceiptPorts, 'db' | 'assertCurrent' | 'notify'>, row: Row, changes: Partial<Row>, notify = true) {
   ports.assertCurrent();
   if (readContext(row).manualClosedAt) throw new Error('Activity was closed by the user.');
+  return compareAndUpdateActivity(ports, row, changes, notify);
+}
+
+async function compareAndUpdateActivity(ports: Pick<ReceiptPorts, 'db' | 'assertCurrent' | 'notify'>,
+  row: Row, changes: Partial<Row>, notify = true) {
+  ports.assertCurrent();
   const [current] = await ports.db.update(botDelegations).set({ ...changes, updatedAt: Date.now() })
     .where(and(eq(botDelegations.id, row.id), eq(botDelegations.runSequence, row.runSequence),
       eq(botDelegations.contextRefsJson, row.contextRefsJson))).returning();
@@ -2067,6 +2073,7 @@ export function createBuddyActivityService() {
       }
       return {
         rootId: goals.rootId,
+        manualClosedAt: ctx.manualClosedAt,
         superseded: false,
         terminalAt: row.status === 'completed' && ctx.phase === 'completed' && !ctx.continuation && !ctx.workerWait
           && !ctx.startupPaused && !ctx.cancellation ? row.completionDeliveredAt ?? undefined : undefined,
@@ -2198,7 +2205,8 @@ export function createBuddyActivityService() {
     const intent = { inputId: `buddy-activity:continue:${activityKey(row)}:${row.runSequence}`,
       senderSessionId: row.parentSessionId!, coordinationKey, resumeWorkers };
     if (!ports.sendDuplexContinuation) return false;
-    const reserved = await updateActivity(ports, row, {
+    const reserve = readContext(row).manualClosedAt && !ctx.manualClosedAt ? compareAndUpdateActivity : updateActivity;
+    const reserved = await reserve(ports, row, {
       status: 'running', runSequence: row.runSequence + 1,
       completionDeliveredAt: null, completedAt: null,
       ...(resumeWorkers && { resultSummary: t('newChat.remoteOutbox.deliveryUnconfirmed') }),
@@ -2363,11 +2371,27 @@ export function createBuddyActivityService() {
     options?: { direct?: boolean; delivery?: 'steer'; forceContinue?: boolean; expectedRevision?: number; checkpoint?: BotTaskCoordination; closeoutAuthorization?: CloseoutAuthorization },
   ) {
     return await reconcileExclusive(target.id, async () => {
-      let row = await readById(ports.db, target.id);
+      let row = await readById(ports.db, target.id, options?.direct === true);
       ports.assertCurrent();
       if (!row || row.parentSessionId !== target.parentSessionId || row.childSessionId !== target.childSessionId
         || !await canonicalMatches(ports, row, target.parentSessionId)) return false;
       let ctx = readContext(row);
+      if (ctx.manualClosedAt) {
+        const source = target.sourceClientId;
+        if (!source || !options?.direct || options.expectedRevision !== row.runSequence
+          || !ctx.duplex || ctx.duplex.rootId !== target.rootId || ctx.cancellation || ctx.continuation
+          || target.inputIds.length !== 1 || target.inputIds[0] !== source || ctx.duplex.inputIds.includes(source)
+          || !await ports.directRootOpen?.(target.parentSessionId, target.rootId)) return false;
+        const [input] = await ports.db.select({ id: messages.id }).from(messages)
+          .where(and(eq(messages.sessionId, target.parentSessionId), eq(messages.clientId, source),
+            eq(messages.role, 'user'), isNull(messages.rewindAt), gt(messages.createdAt, ctx.manualClosedAt))).limit(1);
+        const latest = (await visibleDuplexGoals(ports, target.parentSessionId, target.rootId)).at(-1);
+        const direct = latest?.target.directSession;
+        if (!input || latest?.id !== source || latest.target.intent || 'manualClosedAt' in latest.target || !direct
+          || !('sessionId' in direct && direct.sessionId === target.childSessionId || 'current' in direct && direct.current)
+          || latest.target.followUp?.state === 'paused' || latest.target.followUp?.state === 'unconfirmed') return false;
+        ctx = { ...ctx, manualClosedAt: undefined, phase: 'completed' };
+      }
       if (ctx.cancellation && cancellationState(ctx.cancellation) !== 'stopped') return false;
       if (ctx.duplex && ctx.continuation) {
         const receipt = await ports.readInputReceipt?.(target.childSessionId, ctx.continuation.inputId);

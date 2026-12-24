@@ -465,7 +465,9 @@ export async function readAgentBotActivityInbox(
       requirement: parsedGoalLoop.requirement, state: parsedGoalLoop.state, phase: parsedGoalLoop.progress.phase,
       attempts: parsedGoalLoop.progress.attempts, closeoutAttempts: parsedGoalLoop.progress.closeoutAttempts,
       retryAttempts: parsedGoalLoop.progress.retryAttempts, updatedAt: parsedGoalLoop.updatedAt,
-      ...(parsedGoalLoop.progress.summary && { summary: parsedGoalLoop.progress.blockers?.some(entry => entry.code === 'decision_failed')
+      ...(parsedGoalLoop.state === 'waiting_system' ? { summary: parsedGoalLoop.progress.blockers?.[0]?.code === 'automation'
+        ? t('bots.activity.closeoutReason.automation') : t('bots.activity.waitingSystemHint') }
+        : parsedGoalLoop.progress.summary && { summary: parsedGoalLoop.progress.blockers?.some(entry => entry.code === 'decision_failed')
         ? t('bots.activity.closeoutFailure.changed') : parsedGoalLoop.progress.summary }),
       ...(parsedGoalLoop.progress.lastError && { lastError: t('bots.activity.closeoutFailure.inspection') }) } : undefined;
     const closeoutCompleted = closeout?.phase === 'completed' && closeout.goalStatus !== 'incomplete';
@@ -490,7 +492,9 @@ export async function readAgentBotActivityInbox(
     const title = goal?.title ?? (lane?.title && lane.title !== DEFAULT_DRAFT_SESSION_TITLE ? lane.title : fallback);
     const description = goal?.description ?? (query.transcript && (source?.part?.trim() || extractPlainText(source?.content).trim()));
     const failureReason = state === 'failed' ? lifecycleFailed
-      ? lifecycle?.error ?? failureReasons.get(row.root)
+      ? lifecycle?.blockers?.length ? lifecycle.blockers.map(entry =>
+        [entry.title, t('bots.activity.closeoutReason.' + entry.code)].filter(Boolean).join(' · ')).join(' / ')
+        : t('bots.activity.lifecycleArchiveFailed')
       : judgments.length
         ? judgments.find(item => item.state === 'failed')?.progress
           ?? original.find(({ view }) => view.phase === 'failed' && !execution(view.sessionId)?.goal)?.view.progress

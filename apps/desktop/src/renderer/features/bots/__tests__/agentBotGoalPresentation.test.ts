@@ -47,6 +47,13 @@ describe('agentBotGoalPresentation', () => {
     expect(matchesGoalBucket(blocked, 'delivered')).toBe(false);
     expect(resolveGoalPrimaryAction(blocked)).toBe('retry_closeout');
     expect(goalPrimaryActionLabelKey('retry_closeout')).toBe('bots.activity.closeoutRetry');
+    const scheduled = makeGoal({ ...blocked, goalLoop: { rootId: blocked.rootId, sourceInputId: 'request',
+      state: 'waiting_system', phase: 'waiting_system', requirement: 'closeout_and_archive',
+      attempts: 1, retryAttempts: 0, closeoutAttempts: 0, updatedAt: 101 } });
+    expect(resolveGoalStatusKind(scheduled)).toBe('waiting_system');
+    expect(goalFilterBucketFor(resolveGoalStatusKind(scheduled))).toBe('progress');
+    expect(resolveGoalPrimaryAction(scheduled)).toBe('open_task');
+    expect(buildGoalDeliverySteps(scheduled).map(step => step.state)).toEqual(['done', 'done', 'pending']);
     const cleanup = makeGoal({ ...blocked, closeout: { ...blocked.closeout!, goalStatus: 'completed',
       items: [{ sessionId: 's-1', title: 'Fix count', state: 'pending', reason: 'recycle' }] } });
     expect(buildGoalDeliverySteps(cleanup).map(step => step.state)).toEqual(['done', 'done', 'failed']);

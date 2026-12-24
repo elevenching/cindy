@@ -237,3 +237,10 @@ it.each([
   expect(await archiveDeliveredBuddySession(request, f.ports)).not.toBe('archived');
   expect(f.row.status).toBe('active');
 });
+
+it.each([['automation', 'automation'], ['pendingDecision', 'pending_decision']] as const)(
+  'preserves the blocker for %s', async (key, blocker) => {
+    const f = fixture();
+    Object.assign(f.row, { [key]: 1 });
+    expect(await inspectDeliveredBuddyArchiveDetail(request, f.ports)).toMatchObject({ state: 'deferred', blocker });
+  });
