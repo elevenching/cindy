@@ -197,6 +197,17 @@ export async function releaseCloseoutRuntimeWhenIdle(
   }
 }
 
+export function closeoutRuntimeDisposition(
+  row: { source: string | null; status: string | null },
+  lane: boolean,
+  live: boolean,
+) {
+  if (row.source !== (lane ? 'bot' : 'desktop')) return 'protected';
+  if (row.status === 'archived') return live ? 'protected' : 'absent';
+  if (row.status !== 'active') return 'protected';
+  return live ? 'release' : 'absent';
+}
+
 export async function releaseAgentBotActivityRuntime(
   maker: Pick<Maker, 'getSession' | 'closeSessionIfCurrent'>,
   live: Session,

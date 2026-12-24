@@ -207,7 +207,7 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { countAgentBotActivityArchived, readAgentBotArchiveTime, readAgentBotCloseoutReceipt, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityLifecycleBlocker, type AgentBotActivityQuery, type AgentBotCloseoutItem, type AgentBotCloseoutReason } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, cleanupCloseoutWorktree, deliverAndReleaseIdleRuntimes, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, shouldPublishCloseoutResult, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, inspectCloseoutWorktreeBranch, isCloseoutWorktreeDirectoryMissing, isProtectedCloseoutRetention, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle, removeMergedCloseoutBranch, retainedWorktreeResult, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, closeoutRuntimeDisposition, cleanupCloseoutWorktree, deliverAndReleaseIdleRuntimes, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, shouldPublishCloseoutResult, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, inspectCloseoutWorktreeBranch, isCloseoutWorktreeDirectoryMissing, isProtectedCloseoutRetention, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle, removeMergedCloseoutBranch, retainedWorktreeResult, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
@@ -19050,10 +19050,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sdkSessionId: sessions.sdkSessionId,
         }).from(sessions).where(eq(sessions.id, id)).limit(1);
         owner.assertCurrent();
-        if (!row || row.remote || row.device || isSessionSharedTaskActive(id)
-          || (id === lane ? row.source !== 'bot' || row.status !== 'active' : row.source !== 'desktop' || (row.status !== 'active' && row.status !== 'archived'))) {
-          return 'protected';
-        }
+        if (!row || row.remote || row.device || isSessionSharedTaskActive(id)) return 'protected';
         if (id !== lane) {
           const references = await owner.db.select({ id: botDelegations.id })
             .from(botDelegations).where(eq(botDelegations.childSessionId, id));
@@ -19063,8 +19060,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         if (await busy(id)) return 'busy';
         const live = maker.getSession(id);
-        if (!live) return 'absent';
-        if (live !== expected) return 'protected';
+        const disposition = closeoutRuntimeDisposition(row, id === lane, Boolean(live));
+        if (disposition !== 'release') return disposition;
+        if (!live || live !== expected) return 'protected';
         if (!live.canResumeAfterClose() || live.remoteHostId || live.agentDeviceId) return 'protected';
         if (!row.sdkSessionId || row.sdkSessionId === '<pending>' || row.sdkSessionId !== live.sdkSessionId || hasFailedWrites(id)) {
           return 'unverified';

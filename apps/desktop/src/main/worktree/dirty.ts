@@ -190,11 +190,39 @@ export async function isIncompleteCheckoutWorktreeDirty(
   }
 }
 
+async function equalFileContents(
+  physical: typeof fs,
+  basePath: string,
+  worktreeFile: string,
+  size: number,
+  buffers: readonly [Buffer, Buffer],
+) {
+  const base = await physical.open(basePath, 'r');
+  try {
+    const file = await physical.open(worktreeFile, 'r');
+    try {
+      const [left, right] = buffers;
+      for (let offset = 0; offset < size; offset += left.length) {
+        const length = Math.min(left.length, size - offset);
+        const a = await base.read(left, 0, length, offset);
+        const b = await file.read(right, 0, length, offset);
+        if (a.bytesRead !== length || b.bytesRead !== length || left.compare(right, 0, length, 0, length) !== 0) return false;
+      }
+      return (await base.read(left, 0, 1, size)).bytesRead === 0 && (await file.read(right, 0, 1, size)).bytesRead === 0;
+    } finally {
+      await file.close();
+    }
+  } finally {
+    await base.close();
+  }
+}
+
 async function hasEquivalentFileAtBase(
   baseRepo: string,
   worktreePath: string,
   relpath: string,
   physical: typeof fs,
+  buffers: readonly [Buffer, Buffer],
 ): Promise<boolean> {
   const baseRoot = path.resolve(baseRepo);
   const worktreeRoot = path.resolve(worktreePath);
@@ -222,11 +250,7 @@ async function hasEquivalentFileAtBase(
     }
     if (!baseStat.isFile() || !worktreeStat.isFile()) return false;
     if (baseStat.size !== worktreeStat.size) return false;
-    const [baseContent, worktreeContent] = await Promise.all([
-      physical.readFile(basePath),
-      physical.readFile(worktreeFile),
-    ]);
-    return baseContent.equals(worktreeContent);
+    return await equalFileContents(physical, basePath, worktreeFile, baseStat.size, buffers);
   } catch {
     return false;
   }
@@ -269,6 +293,7 @@ export async function listNonReproducibleIgnoredFiles(
   baseRepo: string,
   worktreePath: string,
   dependencyRoot?: string,
+  mode: 'all' | 'first' = 'all',
 ): Promise<string[]> {
   const { stdout } = await gitExec(
     ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
@@ -289,14 +314,15 @@ export async function listNonReproducibleIgnoredFiles(
     })));
   let next = 0;
   const inspect = async () => {
-    while (next < ignored.length) {
+    const buffers = [Buffer.alloc(65536), Buffer.alloc(65536)] as const;
+    while (next < ignored.length && (mode === 'all' || !nonReproducible.length)) {
       const relpath = ignored[next++]!;
-      if (await hasEquivalentFileAtBase(baseRepo, worktreePath, relpath, physical)) continue;
+      if (await hasEquivalentFileAtBase(baseRepo, worktreePath, relpath, physical, buffers)) continue;
       if (dependencyRoot && await verifiedDependencyOutput(baseRepo, worktreePath, dependencyRoot, relpath, tracked, physical)) continue;
-      nonReproducible.push(relpath);
+      if (mode === 'all' || !nonReproducible.length) nonReproducible.push(relpath);
     }
   };
-  await Promise.all(Array.from({ length: dependencyRoot ? 12 : 1 }, inspect));
+  await Promise.all(Array.from({ length: Math.min(ignored.length, dependencyRoot ? 12 : 1) }, inspect));
   return nonReproducible;
 }
 

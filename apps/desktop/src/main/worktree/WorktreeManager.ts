@@ -2607,7 +2607,7 @@ async function removeWorktreeForSessionInner(
     let ignoredFiles: string[];
     try {
       ignoredFiles = await listNonReproducibleIgnoredFiles(meta.baseRepo, worktreePath,
-        removalOptions.verifyDependencyOutputs ? meta.path : undefined);
+        removalOptions.verifyDependencyOutputs ? meta.path : undefined, 'first');
     } catch (err) {
       log.warn(
         `[worktree] preserve worktree at ${worktreePath}: ignored-file check failed`,
@@ -2706,7 +2706,7 @@ async function removeWorktreeForSessionInner(
         let ignoredFiles: string[];
         try {
           ignoredFiles = await listNonReproducibleIgnoredFiles(meta.baseRepo, removalPath,
-            removalOptions.verifyDependencyOutputs ? meta.path : undefined);
+            removalOptions.verifyDependencyOutputs ? meta.path : undefined, 'first');
         } catch (err) {
           log.warn(
             `[worktree] preserve worktree at ${removalPath}: ignored-file check failed`,

@@ -427,6 +427,37 @@ it('recognizes verified dependency copies and generated test data while protecti
   expect((await listNonReproducibleIgnoredFiles(repo, tree, tree)).sort()).toEqual(['.env', cache, copy]);
 });
 
+it('checks the final bytes of ignored dependencies and stops once preservation is required', async () => {
+  const { repo } = fixture();
+  const tree = path.join(root, 'preserve-' + sequence);
+  git(repo, 'worktree', 'add', '--detach', tree, 'HEAD');
+  fs.writeFileSync(path.join(tree, '.gitignore'), 'node_modules/\n.evidence/\n');
+  const content = Buffer.alloc(2 * 1024 * 1024 + 7, 23);
+  const name = 'node_modules/bundle';
+  for (const directory of [repo, tree]) {
+    fs.mkdirSync(path.join(directory, 'node_modules'));
+    fs.writeFileSync(path.join(directory, name), content);
+  }
+  const disk = { ...fs.promises };
+  const open = vi.spyOn(disk, 'open');
+  const physical = vi.spyOn(worktreePorts, 'worktreePhysicalFs').mockReturnValue(disk);
+  try {
+    expect(await listNonReproducibleIgnoredFiles(repo, tree, tree, 'first')).toEqual([]);
+    content[content.length - 1] = 22;
+    fs.writeFileSync(path.join(tree, name), content);
+    expect(await listNonReproducibleIgnoredFiles(repo, tree, tree, 'first')).toEqual([name]);
+    fs.mkdirSync(path.join(tree, '.evidence'));
+    for (let i = 0; i < 20; i++) fs.writeFileSync(path.join(tree, '.evidence', String(i)), 'keep');
+    open.mockClear();
+    expect(await listNonReproducibleIgnoredFiles(repo, tree, tree, 'first')).toEqual([expect.stringMatching(/^\.evidence\//)]);
+    expect(open).not.toHaveBeenCalled();
+    expect(await listNonReproducibleIgnoredFiles(repo, tree, tree)).toHaveLength(21);
+  } finally {
+    physical.mockRestore();
+    open.mockRestore();
+  }
+});
+
 it('compares ignored Electron archives on disk before and after moving the worktree', async () => {
   const { repo } = fixture();
   const tree = path.join(root, 'archive-' + sequence);
@@ -438,11 +469,11 @@ it('compares ignored Electron archives on disk before and after moving the workt
     fs.writeFileSync(path.join(directory, name), Buffer.from([0, 255, 1]));
   }
   const disk = { ...fs.promises };
-  const readFile = vi.spyOn(disk, 'readFile');
+  const open = vi.spyOn(disk, 'open');
   const physical = vi.spyOn(worktreePorts, 'worktreePhysicalFs').mockReturnValue(disk);
   try {
     expect(await listNonReproducibleIgnoredFiles(repo, tree, tree)).toEqual([]);
-    expect(readFile).toHaveBeenCalledWith(path.join(tree, name));
+    expect(open).toHaveBeenCalledWith(path.join(tree, name), 'r');
     const moved = tree + '-quarantine';
     git(repo, 'worktree', 'move', tree, moved);
     expect(await listNonReproducibleIgnoredFiles(repo, moved, tree)).toEqual([]);
@@ -452,6 +483,6 @@ it('compares ignored Electron archives on disk before and after moving the workt
     expect(await listNonReproducibleIgnoredFiles(repo, moved, tree)).toEqual([name]);
   } finally {
     physical.mockRestore();
-    readFile.mockRestore();
+    open.mockRestore();
   }
 });

@@ -511,7 +511,7 @@ describe('removeWorktreeForSession', () => {
       reason: 'ignored-files',
     });
 
-    expect(ignoredFilesMock).toHaveBeenCalledWith(BASE_REPO, meta.path);
+    expect(ignoredFilesMock).toHaveBeenCalledWith(BASE_REPO, meta.path, undefined, 'first');
     expect(gitExecMock).not.toHaveBeenCalledWith(['worktree', 'remove', meta.path], BASE_REPO);
     expect(storeMap.get('s1')).toBe(meta);
   });
@@ -526,7 +526,7 @@ describe('removeWorktreeForSession', () => {
       status: 'discarded',
     });
 
-    expect(ignoredFilesMock).toHaveBeenCalledWith(BASE_REPO, meta.path);
+    expect(ignoredFilesMock).toHaveBeenCalledWith(BASE_REPO, meta.path, undefined, 'first');
     expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', meta.path], BASE_REPO);
   });
 
@@ -556,8 +556,8 @@ describe('removeWorktreeForSession', () => {
       const quarantinePath = moves[0][0][3] as string;
       expect(moves[0][0]).toEqual(['worktree', 'move', meta.path, quarantinePath]);
       expect(moves[1][0]).toEqual(['worktree', 'move', quarantinePath, meta.path]);
-      expect(ignoredFilesMock).toHaveBeenNthCalledWith(1, base, meta.path);
-      expect(ignoredFilesMock).toHaveBeenNthCalledWith(2, base, quarantinePath);
+      expect(ignoredFilesMock).toHaveBeenNthCalledWith(1, base, meta.path, undefined, 'first');
+      expect(ignoredFilesMock).toHaveBeenNthCalledWith(2, base, quarantinePath, undefined, 'first');
       expect(gitExecMock).not.toHaveBeenCalledWith(['worktree', 'remove', quarantinePath], base);
       expect(storeMap.get('s1')).toEqual(meta);
       expect(storeSetMock).toHaveBeenCalledTimes(2);
@@ -601,7 +601,7 @@ describe('removeWorktreeForSession', () => {
         branchDeleted: false,
       });
 
-      expect(ignoredFilesMock).toHaveBeenCalledWith(base, quarantinePath);
+      expect(ignoredFilesMock).toHaveBeenCalledWith(base, quarantinePath, undefined, 'first');
       expect(gitExecMock).toHaveBeenCalledWith(['worktree', 'remove', quarantinePath], base);
       expect(gitExecMock).not.toHaveBeenCalledWith(
         ['worktree', 'move', worktreePath, quarantinePath],

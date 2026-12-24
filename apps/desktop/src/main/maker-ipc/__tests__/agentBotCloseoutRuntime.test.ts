@@ -3,7 +3,19 @@ import { expect, it, vi } from 'vitest';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import { patchAgentBotTarget } from '../agentBotLedger.js';
 import type { Session } from '@cindy/maker-core';
-import { deliverAndReleaseIdleRuntimes, shouldPublishCloseoutResult, formatDeliveredCloseoutNotice, mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle } from '../agentBotActivityCloseout.js';
+import { closeoutRuntimeDisposition, deliverAndReleaseIdleRuntimes, shouldPublishCloseoutResult, formatDeliveredCloseoutNotice, mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle } from '../agentBotActivityCloseout.js';
+
+it('recognizes prior release of both the decision session and project task without touching a restored runtime', () => {
+  for (const lane of [true, false]) {
+    const row = { source: lane ? 'bot' : 'desktop', status: 'archived' };
+    expect(closeoutRuntimeDisposition(row, lane, false)).toBe('absent');
+    expect(closeoutRuntimeDisposition(row, lane, true)).toBe('protected');
+    expect(closeoutRuntimeDisposition(row, !lane, false)).toBe('protected');
+    expect(closeoutRuntimeDisposition({ ...row, status: 'active' }, lane, true)).toBe('release');
+    expect(closeoutRuntimeDisposition({ ...row, status: 'active' }, lane, false)).toBe('absent');
+    expect(closeoutRuntimeDisposition({ ...row, status: 'unknown' }, lane, false)).toBe('protected');
+  }
+});
 
 it('keeps closeout projects scoped to the requested activity root', () => {
   const projects = [{ rootId: 'current', sessionId: 'own' }, { rootId: 'other', sessionId: 'foreign' }];
