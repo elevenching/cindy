@@ -16690,6 +16690,7 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Sumber daya yang tidak terdaftar dipertahankan karena kepemilikannya belum terverifikasi.",
       "closeoutReason": {
+        "unmerged": "Cabang belum digabungkan. Pohon kerja dan cabang tetap disimpan.",
         "runtime": "Penghentian instans belum dikonfirmasi. Lanjutkan penutupan untuk mencoba lagi.",
         "delivery": "Hasil atau bukti tidak tersedia",
         "busy": "Sesi atau sumber daya sedang digunakan",

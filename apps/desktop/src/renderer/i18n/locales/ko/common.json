@@ -16629,6 +16629,7 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "소유권을 확인할 수 없는 미등록 리소스는 보존했습니다.",
       "closeoutReason": {
+        "unmerged": "아직 병합되지 않은 브랜치입니다. 작업 트리와 브랜치를 유지했습니다.",
         "runtime": "인스턴스 종료가 아직 확인되지 않았습니다. 마무리를 계속하여 다시 시도하세요.",
         "delivery": "결과물 또는 증거에 접근할 수 없습니다",
         "busy": "실행 세션 또는 리소스가 사용 중입니다",

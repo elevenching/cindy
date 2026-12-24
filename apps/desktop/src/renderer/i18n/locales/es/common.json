@@ -16860,6 +16860,7 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Los recursos sin registrar se conservaron porque no se pudo comprobar su titularidad.",
       "closeoutReason": {
+        "unmerged": "La rama aún no se ha fusionado. Se conservan el árbol de trabajo y la rama.",
         "runtime": "El cierre de la instancia aún no se ha confirmado. Continúa el cierre para reintentarlo.",
         "delivery": "Resultado o evidencia no disponible",
         "busy": "La sesión o los recursos están en uso",

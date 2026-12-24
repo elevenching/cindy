@@ -16860,6 +16860,7 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Les ressources non enregistrées ont été conservées, faute de pouvoir vérifier leur attribution.",
       "closeoutReason": {
+        "unmerged": "La branche n’a pas encore été fusionnée. L’arbre de travail et la branche sont conservés.",
         "runtime": "L’arrêt de l’instance n’est pas confirmé. Poursuivez la clôture pour réessayer.",
         "delivery": "Livraison ou justificatif indisponible",
         "busy": "La session ou les ressources sont utilisées",

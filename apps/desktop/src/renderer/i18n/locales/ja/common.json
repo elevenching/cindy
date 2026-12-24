@@ -16629,6 +16629,7 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "未登録のリソースは所有者を確認できなかったため保持しました。",
       "closeoutReason": {
+        "unmerged": "ブランチが未マージのため、作業ツリーとブランチを保持しています",
         "runtime": "インスタンスの終了をまだ確認できません。終了処理を再開して再試行してください。",
         "delivery": "成果物または証跡を確認できません",
         "busy": "実行セッションまたはリソースは使用中です",

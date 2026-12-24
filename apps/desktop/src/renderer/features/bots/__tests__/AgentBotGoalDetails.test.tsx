@@ -417,11 +417,18 @@ describe('AgentBotGoalDetails', () => {
     expect(steps.textContent).toContain('bots.activity.deliverySteps.verifyAndArchive');
   });
 
-  it('routes paused and dispatch-failed primary actions to the main chat and shows idle review on delivered goals', () => {
+  it.each([
+    ['dispatch_failed', 'dispatchFailed', 'handleInMain'],
+    ['paused', 'paused', 'resumeInMain'],
+  ] as const)('routes %s to the main chat even with a previous result', (kind, hint, action) => {
     const onSupplement = vi.fn();
-    const view = render(
+    const prior = { ...projects[0]!, phase: 'completed' as const };
+    const activity = activityFixture(kind === 'paused'
+      ? { state: 'waiting', followUp: { anchor: 'a', revision: 1, state: 'paused' }, projects: [prior] }
+      : { state: 'failed', failureReason: 'lost', projects: [prior] });
+    render(
       <AgentBotGoalDetails
-        activity={activityFixture({ state: 'failed', projects: [], failureReason: 'lost' })}
+        activity={activity}
         messages={[]}
         sessionId="lead-1"
         onOpenMessage={h.openMainMessage}
@@ -432,11 +439,52 @@ describe('AgentBotGoalDetails', () => {
         loadMore={loadMore}
       />,
     );
-    expect(screen.getByTestId('agent-bot-goal-status-callout').getAttribute('data-goal-status-kind')).toBe('dispatch_failed');
-    fireEvent.click(screen.getByTestId('agent-bot-goal-primary-action'));
+    const callout = screen.getByTestId('agent-bot-goal-status-callout');
+    expect(callout.getAttribute('data-goal-status-kind')).toBe(kind);
+    expect(within(callout).getByText(`bots.activity.statusHints.${hint}`)).toBeTruthy();
+    fireEvent.click(within(callout).getByRole('button', { name: `bots.activity.actions.${action}` }));
     expect(onSupplement).toHaveBeenCalledOnce();
-    view.unmount();
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
 
+  it.each([
+    ['retrying', 'retrying', 'retrying'],
+    ['pending_delivery', 'pendingDelivery', 'completed'],
+  ] as const)('shows %s separately from delivery and respects closeout in progress', (kind, hint, phase) => {
+    const closing = kind === 'pending_delivery';
+    const onAction = vi.fn();
+    render(
+      <AgentBotGoalDetails
+        activity={activityFixture({
+          state: closing ? 'completed' : 'running',
+          projects: [{ ...projects[0]!, phase }],
+          closeoutInProgress: closing,
+        })}
+        messages={[]}
+        sessionId="lead-1"
+        onOpenMessage={h.openMainMessage}
+        onOpenSession={onOpenSession}
+        onAction={onAction}
+        actionPending={closing}
+        renderSession={project => <div key={project.id}>{project.title}</div>}
+        loadingMore={false}
+        loadMore={loadMore}
+      />,
+    );
+    const callout = screen.getByTestId('agent-bot-goal-status-callout');
+    expect(callout.getAttribute('data-goal-status-kind')).toBe(kind);
+    expect(within(callout).getByText(`bots.activity.statusHints.${hint}`)).toBeTruthy();
+    const button = within(callout).getByRole('button', { name: 'bots.activity.actions.openCurrentTask' });
+    expect((button as HTMLButtonElement).disabled).toBe(closing);
+    fireEvent.click(button);
+    if (closing) expect(onOpenSession).not.toHaveBeenCalled();
+    else expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('exec-1');
+    expect(onAction).not.toHaveBeenCalled();
+    expect(within(screen.getByTestId('agent-bot-goal-delivery-steps')).queryByText('bots.activity.deliverySteps.delivered')).toBeNull();
+  });
+
+  it('shows idle review on delivered goals', () => {
+    const onSupplement = vi.fn();
     render(
       <AgentBotGoalDetails
         activity={activityFixture({ state: 'completed' })}

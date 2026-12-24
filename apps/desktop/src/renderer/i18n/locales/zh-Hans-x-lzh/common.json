@@ -16629,6 +16629,7 @@
       "lifecycleReceiptFailed": "目标已归档，但回执尚未送达。可重试。",
       "closeoutUnregistered": "未录之物，归属未明，故留之。",
       "closeoutReason": {
+        "unmerged": "分支未合， worktree 与分支俱留",
         "runtime": "运行之例尚未验退，可续收束以再试。",
         "delivery": "交付之物或据不可阅",
         "busy": "差事或其用物尚用",

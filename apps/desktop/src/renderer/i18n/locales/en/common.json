@@ -16710,6 +16710,7 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Unregistered resources were retained because ownership could not be verified.",
       "closeoutReason": {
+        "unmerged": "The branch has not been merged. The worktree and branch have been kept.",
         "runtime": "Runtime exit is still unconfirmed. Continue finishing to retry.",
         "delivery": "Delivery or evidence is unavailable",
         "busy": "Execution or resources are in use",

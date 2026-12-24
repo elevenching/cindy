@@ -16629,6 +16629,7 @@
       "lifecycleReceiptFailed": "目標已歸檔，但回執尚未送達。可重試。",
       "closeoutUnregistered": "未登記的資源因無法核實歸屬而保留。",
       "closeoutReason": {
+        "unmerged": "工作分支尚未合併，已保留 worktree 和分支",
         "runtime": "尚未確認執行個體已退出，可繼續收尾重試。",
         "delivery": "無法存取交付結果或證據",
         "busy": "執行工作階段或資源仍在使用",

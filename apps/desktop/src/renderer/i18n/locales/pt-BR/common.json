@@ -16860,6 +16860,7 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Recursos sem registro foram preservados porque sua atribuição não pôde ser verificada.",
       "closeoutReason": {
+        "unmerged": "A branch ainda não foi mesclada. A worktree e a branch foram mantidas.",
         "runtime": "O término da instância ainda não foi confirmado. Continue o encerramento para tentar novamente.",
         "delivery": "Entrega ou evidência indisponível",
         "busy": "Sessão ou recursos em uso",

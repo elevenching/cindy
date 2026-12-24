@@ -16711,6 +16711,7 @@
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Nicht registrierte Ressourcen wurden aufbewahrt, da ihre Zuordnung ungeklärt ist.",
       "closeoutReason": {
+        "unmerged": "Der Branch ist noch nicht zusammengeführt. Worktree und Branch bleiben erhalten.",
         "runtime": "Das Ende der Laufzeit ist noch nicht bestätigt. Setze den Abschluss fort, um es erneut zu versuchen.",
         "delivery": "Ergebnis oder Nachweis ist nicht verfügbar",
         "busy": "Aufgabe oder Ressourcen sind in Benutzung",

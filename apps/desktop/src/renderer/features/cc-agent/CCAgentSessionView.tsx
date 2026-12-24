@@ -8234,6 +8234,7 @@ function CCAgentSessionContent({
                 <div
                   className={cn(
                     'mt-1.5 flex w-full items-center justify-between gap-3 px-1',
+                    embeddedDetail && 'flex-wrap gap-y-1',
                     !showCreationStatusFooter && !session?.workingDir && !worktreeCreation
                       && !hasPluginStatusbar && !showTrailingPluginStatusbar && 'invisible',
                   )}
@@ -8359,7 +8360,11 @@ function CCAgentSessionContent({
                     </div>
                   )}
 
-                  <div className={cn('flex min-w-0 max-w-full items-center gap-3', showTrailingPluginStatusbar && 'ml-auto')}>
+                  <div className={cn(
+                    'flex min-w-0 max-w-full items-center gap-3',
+                    (embeddedDetail || showTrailingPluginStatusbar) && 'ml-auto',
+                    embeddedDetail && 'flex-wrap justify-end gap-y-1',
+                  )}>
                     {showTrailingPluginStatusbar && <PluginUiSlot key={sessionId} position="statusbar.trailing" sessionId={sessionId} />}
                     {session?.usedProjectContext && (
                       <Tip text={t('ccAgent.layout.projectContextLoaded')} side="top">
