@@ -8288,7 +8288,11 @@ const MessageItem = memo(function MessageItem({
             referencedGoalTitle={message.referencedGoalId ? activitySummaries?.get(message.referencedGoalId)?.title : undefined}
             replyQuote={message.replyQuote}
           />
-          {composing && isLastUserMessage && !botReplyFinalized && <AgentBotReplyPending />}
+          {agentBotTimeline && botQuote?.agentBotId && sessionId && !remoteHostId && isLastUserMessage && !botReplyFinalized
+            && message.buddyParallel?.surface === 'agent-duplex' && !message.buddyParallel.pausedAtStartup
+            && !message.buddyParallel.silent && (message.buddyParallel.state === 'accepted' || message.buddyParallel.state === 'running')
+            && <AgentBotReplyPending key={message.clientId} avatar={assistantAvatar} botId={botQuote.agentBotId}
+              sessionId={sessionId} inputId={message.clientId} processing={message.buddyParallel.state === 'running'} />}
           {message.buddyParallel?.surface === 'agent-duplex' && message.buddyParallel.targets?.length === 1 &&
             message.buddyParallel.targets[0]?.assignment?.text === message.content &&
             <AssignmentSource original={message.buddyParallel.targets[0].assignment.original} />}

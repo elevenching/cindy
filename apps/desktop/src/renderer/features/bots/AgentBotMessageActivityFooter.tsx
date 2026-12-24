@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react';
+import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Target } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -49,10 +50,37 @@ function inputStatus(target: AgentBotInputTarget) {
   }
 }
 
-export function AgentBotReplyPending() {
+export function AgentBotReplyPending({ avatar, botId, sessionId, inputId, processing }: {
+  avatar?: ReactNode;
+  botId: string;
+  sessionId: string;
+  inputId: string;
+  processing: boolean;
+}) {
   const { t } = useTranslation();
+  const [replying, setReplying] = useState(false);
+  useEffect(() => {
+    if (processing) return;
+    return window.electronAPI.maker.onBuddyActivityChanged((event, stamp) => {
+      const preview = event.replyPreview;
+      if (event.botId !== botId || preview?.sessionId !== sessionId || preview.inputId !== inputId
+        || !isDataOwnerPushCurrent(stamp)) return;
+      if (preview.text) setReplying(true);
+    });
+  }, [botId, sessionId, inputId, processing]);
+  const label = processing ? t('ccAgent.agentStatus.processing')
+    : replying ? t('ccAgent.agentStatus.replying') : t('ccAgent.agentStatus.thinking');
   return <div role="status" data-agent-bot-pending-reply="" data-chat-copy-exclude {...{ [SHARE_EXCLUDE_ATTR]: '' }}
-    className="mt-3.5 select-none text-13 text-[var(--text-secondary)]">{t('bots.duplex.generatingReply')}</div>;
+    className="mt-3.5 flex select-none items-center gap-2.5 text-13 text-[var(--text-secondary)]">
+    {avatar && <span aria-hidden className="inline-flex shrink-0">{avatar}</span>}
+    <span className="inline-flex items-baseline gap-1">
+      {label.replace(/(?:…|\.{3})$/, '')}
+      <span aria-hidden className="inline-flex gap-0.5">
+        {[0, 150, 300].map(delay => <span key={delay} className="size-[3px] rounded-full bg-current motion-safe:animate-pulse"
+          style={{ animationDelay: delay + 'ms' }} />)}
+      </span>
+    </span>
+  </div>;
 }
 
 const activityFooterRevealClass = 'pointer-events-none opacity-0 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] focus-within:pointer-events-auto focus-within:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100';

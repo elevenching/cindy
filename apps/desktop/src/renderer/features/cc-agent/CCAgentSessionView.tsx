@@ -5119,6 +5119,7 @@ function CCAgentSessionContent({
     );
   }, [awaitingCreation, cindyMakeInputLocked, confirmedSessionId, readOnly, session, worktreePreparing]);
 
+  const [sendingBotInput, setSendingBotInput] = useState<{ sessionId: string; clientId: string }>();
   const parallelInputAttempt = useRef<{ key: string; clientId: string } | undefined>(undefined);
   const handleSend = useCallback(
     async (
@@ -5175,6 +5176,7 @@ function CCAgentSessionContent({
         const clientId = parallelInputAttempt.current?.key === key
           ? parallelInputAttempt.current.clientId : 'buddy-parallel:' + crypto.randomUUID();
         parallelInputAttempt.current = { key, clientId };
+        if (!activitySupplementActive) setSendingBotInput({ sessionId: targetSessionId, clientId });
         try {
           const followGeneration = readSendFollowCancelGeneration(targetSessionId);
           const activityFollowGeneration = sessionId && sessionId !== targetSessionId
@@ -5202,6 +5204,8 @@ function CCAgentSessionContent({
         } catch {
           toast.error(t(duplexBot || activitySupplementActive ? 'bots.duplex.sendFailed' : 'newChat.sendButton.parallelSendFailed'));
           return false;
+        } finally {
+          setSendingBotInput(current => current?.clientId === clientId ? undefined : current);
         }
       }
       if (awaitingSessionCreation) {
@@ -7976,6 +7980,9 @@ function CCAgentSessionContent({
               ) : (
                 <>
                 {takeoverMask}
+                {duplexBot && sendingBotInput && sendingBotInput.sessionId === sessionId
+                  && !timelineMessages.some(item => item.clientId === sendingBotInput.clientId) &&
+                  <div role="status" className="text-center text-13 text-[var(--text-secondary)]">{t('richAnswer.sending')}</div>}
                 {projectSettingsOpen && session && (
                   <SessionProjectSettingsDialog key={session.id} session={session}
                     onClose={() => setProjectSettingsOpen(false)} />

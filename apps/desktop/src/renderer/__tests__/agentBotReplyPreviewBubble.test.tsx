@@ -88,21 +88,33 @@ it.each(['direct', 'delivery'])('waits for the confirmed %s reply before showing
     agentMeta: { buddyParallel: { rootId: inputId, surface: 'agent-duplex', state: 'accepted',
       routingOutcome: 'classifying', targets: [{ rootId: inputId, state: 'accepted' }] } },
   };
-  const view = render(streamTree([user]));
+  const accepted: Message = {
+    ...user, agentMeta: { buddyParallel: { rootId: inputId, surface: 'agent-duplex', state: 'accepted' } },
+  };
+  const view = render(streamTree([accepted]));
   await waitFor(() => expect(document.querySelector('[data-agent-bot-pending-reply]')).toBeTruthy());
-  const expectPending = () => {
-    expect(document.querySelector('[data-agent-bot-pending-reply]')?.textContent).toBe(i18n.t('bots.duplex.generatingReply'));
+  const expectPending = (label: string) => {
+    const pending = document.querySelectorAll('[data-agent-bot-pending-reply]');
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.textContent).toContain(label.replace(/…|\.{3}/, ''));
+    expect(pending[0]?.querySelector('[data-testid="bot-avatar"]')).toBeTruthy();
     expect(document.querySelector('[data-bot-reply-bubble], [data-bot-reply-target]')).toBeNull();
-    expect(screen.queryByTestId('bot-avatar')).toBeNull();
     expect(screen.queryByText('未确认')).toBeNull();
   };
-  expectPending();
+  expectPending(i18n.t('ccAgent.agentStatus.thinking'));
+  view.rerender(streamTree([user]));
+  expectPending(i18n.t('ccAgent.agentStatus.thinking'));
   const owner = getDataOwnerGeneration();
+  act(() => {
+    for (const listener of listeners) listener({ botId: 'bot', replyPreview: { sessionId: host, inputId: 'other', text: '未确认' } },
+      { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
+  });
+  expectPending(i18n.t('ccAgent.agentStatus.thinking'));
   act(() => {
     for (const listener of listeners) listener({ botId: 'bot', replyPreview: { sessionId: host, inputId, text: '未确认' } },
       { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation });
   });
-  expectPending();
+  expectPending(i18n.t('ccAgent.agentStatus.replying'));
   const finalReply: Message = {
     id: 'assistant-message', sessionId: host, clientId: 'agent-bot-publication:fixture', role: 'assistant',
     content: '我会先核对。', createdAt: '2026-12-18T01:00:01.000Z', toolUseId: null,
@@ -120,7 +132,22 @@ it.each(['direct', 'delivery'])('waits for the confirmed %s reply before showing
         { rootId: 'second', state: 'running', new: { kind: 'project', goal: '新目标乙' } },
       ] } },
   };
-  if (kind === 'direct') view.rerender(streamTree([routed]));
+  if (kind === 'direct') {
+    view.rerender(streamTree([routed, { ...finalReply, id: 'other', clientId: 'other', agentMeta: {
+      turnCompleted: true, assistantPhase: 'final_answer', replyToClientId: 'another-input',
+    } }]));
+    expect(document.querySelector('[data-agent-bot-pending-reply]')).toBeTruthy();
+    view.rerender(streamTree([routed]));
+    expectPending(i18n.t('ccAgent.agentStatus.processing'));
+  } else {
+    view.rerender(streamTree([user, { ...accepted, id: 'next', clientId: 'next' }]));
+    expectPending(i18n.t('ccAgent.agentStatus.thinking'));
+    for (const state of ['failed', 'completed', 'interrupted'] as const) {
+      view.rerender(streamTree([{ ...user, agentMeta: { buddyParallel: { rootId: inputId, surface: 'agent-duplex', state } } }]));
+      expect(document.querySelector('[data-agent-bot-pending-reply]')).toBeNull();
+    }
+    view.rerender(streamTree([user]));
+  }
   view.rerender(streamTree([kind === 'direct' ? routed : user, finalReply]));
   await waitFor(() => expect(document.querySelector('[data-agent-bot-pending-reply]')).toBeNull());
   await waitFor(() => expect(document.querySelectorAll('[data-bot-reply-bubble]')).toHaveLength(1));
