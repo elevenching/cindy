@@ -3,7 +3,22 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
-import { reopenAgentBotGoalsForDirectInput, settleReportedGoalRoot } from '../agentBotActivityReopen.js';
+import { isDirectGoalInput, reopenAgentBotGoalsForDirectInput, settleReportedGoalRoot } from '../agentBotActivityReopen.js';
+
+it('reopens a goal only on user messages, never on queued assignments, continuations or automatic replay', () => {
+  expect(isDirectGoalInput()).toBe(true);
+  expect(isDirectGoalInput({ persistUserMessage: {} })).toBe(true);
+  expect(isDirectGoalInput({ origin: { kind: 'user' } })).toBe(true);
+  for (const kind of ['session', 'scheduler', 'orca']) {
+    expect(isDirectGoalInput({ origin: { kind } })).toBe(false);
+    expect(isDirectGoalInput({ sourceOrigin: { kind } })).toBe(false);
+    expect(isDirectGoalInput({ persistUserMessage: { origin: { kind } } })).toBe(false);
+    expect(isDirectGoalInput({ origin: { kind: 'user' }, persistUserMessage: { origin: { kind } } })).toBe(false);
+  }
+  expect(isDirectGoalInput({ persistUserMessage: { autoResume: true } })).toBe(false);
+  expect(isDirectGoalInput({ persistUserMessage: { automaticReplaySourceClientId: 'first' } })).toBe(false);
+  expect(isDirectGoalInput({ persistUserMessage: { sourcePlugin: {} } })).toBe(false);
+});
 
 let sqlite: Database.Database;
 let db: ReturnType<typeof createDrizzleProxy>;

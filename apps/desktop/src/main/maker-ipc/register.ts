@@ -159,7 +159,7 @@ import {
   recoverDeliveredBuddySessions,
   type BuddyArchivePorts,
 } from './buddyActivityArchive.js';
-import { reopenAgentBotGoalsForDirectInput, settleReportedGoalRoot } from './agentBotActivityReopen.js';
+import { isDirectGoalInput, reopenAgentBotGoalsForDirectInput, settleReportedGoalRoot } from './agentBotActivityReopen.js';
 import {
   reconcileArchivedGoalLeftovers,
   restoreArchivedAgentBotGoal,
@@ -33103,16 +33103,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         botInput?.remoteHostId ? sendToAgentAcceptedUnlocked(...args)
           : withCindyMakeProjectUse(app.getPath('userData'), botInput?.workingDir, () => sendToAgentAcceptedUnlocked(...args));
       const result = isAutoResumeSend ? await withPreSendAutoResumeRebuild(sessionId, runSend) : await runSend();
-      const sendOpts = args[3] as {
-        origin?: { kind?: string }; sourcePlugin?: unknown;
-        persistUserMessage?: { autoResume?: boolean; sourcePlugin?: unknown };
-      } | undefined;
-      const originKind = sendOpts?.origin?.kind;
-      const directUserInput = !isAutoResumeSend && (!originKind || originKind === 'user')
-        && !sendOpts?.sourcePlugin && !sendOpts?.persistUserMessage?.sourcePlugin;
       const accepted = Boolean(result) && (result as { accepted?: unknown }).accepted !== false
         && (result as { ok?: unknown }).ok !== false;
-      if (directUserInput && accepted) {
+      if (accepted && isDirectGoalInput(input)) {
         const owner = buddyActivityOwner();
         void reopenAgentBotGoalsForDirectInput(owner, sessionId).then(reopened => {
           for (const entry of reopened) triggerGoalLoop(owner, entry.parent, entry.rootId);

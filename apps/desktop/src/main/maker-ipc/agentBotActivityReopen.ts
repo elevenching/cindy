@@ -23,6 +23,23 @@ function metadataPath(rootId: string, key: 'agentBotArchivedAt' | 'agentBotResto
   return /^activity-[a-f0-9]{40}$/.test(rootId) ? `$.${key}ByRoot."${rootId}"` : '$.' + key;
 }
 
+export function isDirectGoalInput(input?: {
+  origin?: { kind?: string };
+  sourceOrigin?: { kind?: string };
+  sourcePlugin?: unknown;
+  persistUserMessage?: {
+    origin?: { kind?: string };
+    autoResume?: boolean;
+    automaticReplaySourceClientId?: string;
+    sourcePlugin?: unknown;
+  };
+}): boolean {
+  const message = input?.persistUserMessage;
+  if (message?.autoResume || message?.automaticReplaySourceClientId || input?.sourcePlugin || message?.sourcePlugin) return false;
+  return [input?.origin, input?.sourceOrigin, message?.origin]
+    .every(origin => !origin || origin.kind === 'user' || origin.kind === 'desktop');
+}
+
 function reopenContext(context: Record<string, unknown>) {
   const {
     manualClosedAt: _manualClosedAt, publication: _publication, continuation: _continuation, checkpoint: _checkpoint, heldTerminal: _heldTerminal,

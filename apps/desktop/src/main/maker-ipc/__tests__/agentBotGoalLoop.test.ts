@@ -1322,6 +1322,26 @@ it.each(['recurring', 'pending_decision', 'files'])('keeps %s in user control', 
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'waiting_user' });
 });
 
+it('reconciles earlier reported inputs before ordinary acceptance without waiting for a closeout request', async () => {
+  insertGoal({ afterDelivery: 'deliver' });
+  await seedLoop('deliver');
+  let priorOpen = true;
+  const settlePrior = vi.fn(async () => {
+    priorOpen = false;
+    return true;
+  });
+  const review = vi.fn(async () => JSON.stringify({ action: 'deliver', summary: 'Verified', reply: 'All checks passed' }));
+  const closeout = vi.fn();
+  const deliver = vi.fn();
+  const { runtime } = runtimeFor({ facts: async () => baseFacts({ unroutedInputs: priorOpen }), review, deliver, closeout, settlePrior });
+  await runtime.advance(ROOT);
+  expect(settlePrior).toHaveBeenCalledOnce();
+  expect(review).toHaveBeenCalledOnce();
+  expect(deliver).toHaveBeenCalledOnce();
+  expect(closeout).not.toHaveBeenCalled();
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'satisfied' });
+});
+
 it('rechecks a changed closeout only after reconciling the original delegated input', async () => {
   insertGoal({ afterDelivery: 'closeout_and_archive' });
   const seed = await seedLoop();

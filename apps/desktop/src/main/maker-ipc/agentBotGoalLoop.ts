@@ -806,13 +806,14 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
       await satisfy(loop, facts, facts.closeout?.summary);
       return;
     }
-    if (loop.requirement !== 'deliver' && facts.executionState === 'delivered' && deliveredExecutionFacts(facts)
+    if (facts.executionState === 'delivered' && deliveredExecutionFacts(facts)
       && !facts.busy && facts.permissionMatches && !facts.planMode && await ports.settlePrior?.(loop)) {
       const hadPendingInput = facts.unroutedInputs;
       facts = await ports.facts({ rootId, loop });
       owner.assertCurrent();
       if (ports.signal.aborted) return;
-      if (loop.state === 'waiting_user' && !facts.unroutedInputs && loop.progress.decisionEventKey === 'delivery:' + facts.executionKey
+      if (loop.requirement !== 'deliver' && loop.state === 'waiting_user' && !facts.unroutedInputs
+        && loop.progress.decisionEventKey === 'delivery:' + facts.executionKey
         && ((hadPendingInput && loop.progress.decision === 'wait_user' && !loop.progress.blockers?.length)
           || (loop.progress.decision === loop.requirement && loop.progress.blockers?.length
             && loop.progress.blockers.every(entry => entry.code === 'changed')))) {
