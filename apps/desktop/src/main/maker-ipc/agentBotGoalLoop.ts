@@ -508,10 +508,10 @@ function canResumeCloseout(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts)
   return authorizeAgentBotGoalLoopDecision(loop, { action: decision, summary: '' }, facts).ok;
 }
 
-function failureSummary(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts, fallback?: string) {
+function failureSummary(facts: AgentBotGoalLoopFacts, fallback?: string) {
   if (fallback?.trim()) return fallback.trim().slice(0, 300);
   const blockers = facts.closeoutBlockers.map(blocker => blocker.code).join(', ');
-  return blockers || loop.progress.summary || 'Goal automation needs attention.';
+  return blockers || 'Goal automation needs attention.';
 }
 
 export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
@@ -578,7 +578,7 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     const blockingReal = real.filter(blocker => !deliveredExecution || !isTransientCloseoutBlocker(blocker));
     const attempts = loop.progress.closeoutAttempts + 1;
     const retryable = blockingReal.length === 0 && attempts < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS;
-    const summary = failureSummary(loop, facts, outcome.summary);
+    const summary = failureSummary(facts, outcome.summary);
     const event: AgentBotGoalLoopEvent = {
       key: `closeout_result:${decisionKey}:${attempts}`, kind: 'closeout_result', at, outcome: retryable ? 'retryable' : 'blocked',
       summary, blockers, decision: loop.progress.decision,

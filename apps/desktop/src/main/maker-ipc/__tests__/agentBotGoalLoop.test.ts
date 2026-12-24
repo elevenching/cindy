@@ -918,9 +918,9 @@ it('stops retrying persistent runtime busy after the bounded closeout budget and
   insertGoal({ afterDelivery: 'closeout_and_archive' });
   await seedLoop();
   const facts = deliveredFacts({ busy: true, executionKey: 'exec-runtime-busy-persistent' });
-  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '运行时持续占用。' }));
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '已归档', reply: '已收尾并归档' }));
   const closeout = vi.fn(async () => ({ status: 'failed' as const, archived: false,
-    blockers: [{ code: 'busy', detail: 'runtime', sessionId: 'exec' }], summary: '运行时持续占用。' }));
+    blockers: [{ code: 'busy', detail: 'runtime', sessionId: 'exec' }] }));
   const runtime = runtimeFor({ facts: async () => facts, review, closeout });
   for (let index = 0; index < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS + 1; index++) {
     await runtime.runtime.advance(ROOT);
@@ -932,6 +932,7 @@ it('stops retrying persistent runtime busy after the bounded closeout budget and
     progress: { phase: 'waiting_user', blockers: [expect.objectContaining({ code: 'busy' })] },
   });
   expect(runtime.publish).toHaveBeenCalledTimes(1);
+  expect(runtime.publish).toHaveBeenCalledWith(expect.objectContaining({ text: expect.not.stringContaining('已归档') }));
 });
 
 it('resumes a legacy waiting closeout when the same failed event now has verified deliveries', async () => {

@@ -20440,14 +20440,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ? t(`bots.activity.closeoutFailure.${closeoutItem.closeout.failure}`)
           : t('bots.activity.closeoutFailed'))
         : result.text.trim();
+      const isCompleted = completed && (!archive || archived);
       const text = completed
-        ? [mergeAgentBotCloseoutText(workResult, closeoutBody),
+        ? [mergeAgentBotCloseoutText(isCompleted ? workResult : '', closeoutBody),
           archiveAttempted ? t(archived ? 'bots.activity.lifecycleArchived' : 'bots.activity.lifecycleArchiveFailed') : '',
         ].filter(Boolean).join('\n\n')
-        : args.afterDelivery
-          ? formatDeliveredCloseoutNotice('', failureText, false)
-          : mergeAgentBotCloseoutText(workResult, failureText);
-      const isCompleted = completed && (!archive || archived);
+        : failureText;
       const publish = shouldPublishCloseoutResult(isCompleted, sourceId, args.afterDelivery);
       if (text && publish) await owner.publish(sessionId, replyId, text, async () => {
         signal.throwIfAborted();
@@ -21544,11 +21542,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 : blocker === 'unrouted_input' ? t('bots.activity.archiveBusy') : text;
         const title = root.target.goalUpdate?.title || root.target.new?.goal;
         const blockedSession = loop.progress.blockers?.find(entry => entry.sessionId)?.sessionId;
-        const task = blockedSession && facts?.executions.find(entry => entry.sessionId === blockedSession);
-        const work = loop.progress.closeoutAttempts && facts?.executionState === 'delivered'
-          ? (await readCloseoutDeliveries(owner, parent, loop.rootId, loop.sourceInputId, (await readLocalBuddy(owner, parent)).session.clearedAt,
-            facts.executions.flatMap(item => item.deliveryId ? [item.deliveryId] : []))).unpublished : undefined;
-        const notice = [title, work, task ? sessionLink(task.sessionId, task.title) : undefined, reason].filter(Boolean).join('\n\n');
+        const task = blockedSession ? facts?.executions.find(entry => entry.sessionId === blockedSession)
+          : loop.progress.closeoutAttempts ? facts?.executions.find(entry => entry.deliveryId) : undefined;
+        const notice = [title, task ? sessionLink(task.sessionId, task.title) : undefined, reason].filter(Boolean).join('\n\n');
         await owner.publish(parent, key, notice, async () => {
           const current = await readAgentBotGoalLoop(owner, parent, loop.rootId);
           if (current?.sourceInputId !== loop.sourceInputId || current.state !== 'waiting_user'
@@ -21636,9 +21632,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         archived = outcome === 'ok';
       }
       const source = result.resultSourceId ?? root.clientId;
-      const work = result.resultSourceId
-        ? (await readCloseoutDeliveries(owner, row.parent, row.rootId, source, start.session.clearedAt)).unpublished : '';
       const incomplete = result.archiveAfterCloseout && !archived;
+      const work = !incomplete && !goalIncomplete && result.resultSourceId
+        ? (await readCloseoutDeliveries(owner, row.parent, row.rootId, source, start.session.clearedAt)).unpublished : '';
       const text = [work, formatCloseoutResult(result, null, root.target.new?.goal ?? t('bots.activity.title'), archivedSessionIds, Boolean(work)),
         archiveAfterCloseout ? t(archived ? 'bots.activity.lifecycleArchived' : 'bots.activity.lifecycleArchiveFailed') : '',
       ].filter(Boolean).join('\n\n');
