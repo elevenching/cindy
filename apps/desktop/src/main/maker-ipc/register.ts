@@ -25138,6 +25138,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       log,
       recoverDirectInbox: async (sessionId, assertHome) => {
         assertHome();
+        const isAgentBot = await isAgentBotCanonical(sessionId);
+        assertHome();
+        if (!isAgentBot) return;
         await submitBuddyParallelInput(sessionId, undefined, assertHome, true);
       },
       ensureCanonicalSession: async (botId, options) => {
