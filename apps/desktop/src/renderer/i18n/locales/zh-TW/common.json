@@ -16596,6 +16596,7 @@
       "archiveBusy": "目標正在執行、排隊或等待處理，暫時無法封存。",
       "archiveConfirmed": "正在核對目標與驗證結果。確認完成後會清理資源並封存。",
       "superseded": "已由後續任務完成，原紀錄保留",
+      "routingWait": "正在核對主對話中的補充要求。核對後會自動繼續，不用重複傳送。",
       "waitingSystem": "等待系統",
       "waitingSystemHint": "背景工作結束後會自動繼續收尾，無需操作。",
       "goalNeedsVerification": "目標尚未完成或缺少驗證結果。是否繼續推進？",

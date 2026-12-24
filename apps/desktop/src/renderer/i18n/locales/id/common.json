@@ -16657,6 +16657,7 @@
       "archiveBusy": "Aktivitas ini sedang berjalan, dalam antrean, atau menunggu masukan.",
       "archiveConfirmed": "Memeriksa tujuan dan hasil verifikasi. Setelah selesai, sumber daya akan dilepas dan tujuan diarsipkan.",
       "superseded": "Diselesaikan oleh tugas berikutnya. Catatan asli disimpan.",
+      "routingWait": "Memeriksa petunjuk tambahan di obrolan utama. Proses akan berlanjut otomatis.",
       "waitingSystem": "Menunggu sistem",
       "waitingSystemHint": "Penutupan berlanjut otomatis setelah pekerjaan latar selesai.",
       "goalNeedsVerification": "Tujuan belum tercapai atau hasil verifikasi belum tersedia. Lanjutkan?",

@@ -16678,6 +16678,7 @@
       "archiveBusy": "Diese Aktivität läuft, steht in der Warteschlange oder wartet auf eine Eingabe.",
       "archiveConfirmed": "Ziel und Prüfergebnisse werden geprüft. Nach Abschluss werden Ressourcen freigegeben und das Ziel archiviert.",
       "superseded": "Durch eine spätere Aufgabe erledigt. Verlauf bleibt erhalten.",
+      "routingWait": "Ergänzungen im Hauptchat werden geprüft. Danach geht es automatisch weiter.",
       "waitingSystem": "Warten auf das System",
       "waitingSystemHint": "Nach Ende der Hintergrundarbeit geht der Abschluss automatisch weiter.",
       "goalNeedsVerification": "Das Ziel ist noch offen oder Prüfergebnisse fehlen. Weiterarbeiten?",

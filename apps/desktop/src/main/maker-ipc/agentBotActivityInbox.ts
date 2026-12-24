@@ -461,11 +461,13 @@ export async function readAgentBotActivityInbox(
       : undefined;
     const lifecycle = source?.lifecycle ? readLifecycleSummary(source.lifecycle, row.root) : undefined;
     const parsedGoalLoop = source?.goalLoop ? readGoalLoopSummary(source.goalLoop, row.root) : undefined;
+    const waitCode = parsedGoalLoop?.progress.blockers?.[0]?.code;
     const goalLoop = parsedGoalLoop ? { rootId: parsedGoalLoop.rootId, sourceInputId: parsedGoalLoop.sourceInputId,
       requirement: parsedGoalLoop.requirement, state: parsedGoalLoop.state, phase: parsedGoalLoop.progress.phase,
       attempts: parsedGoalLoop.progress.attempts, closeoutAttempts: parsedGoalLoop.progress.closeoutAttempts,
       retryAttempts: parsedGoalLoop.progress.retryAttempts, updatedAt: parsedGoalLoop.updatedAt,
-      ...(parsedGoalLoop.state === 'waiting_system' ? { summary: parsedGoalLoop.progress.blockers?.[0]?.code === 'automation'
+      ...(parsedGoalLoop.state === 'waiting_system' ? { summary: waitCode === 'unrouted_input'
+        ? t('bots.activity.routingWait') : waitCode === 'automation'
         ? t('bots.activity.closeoutReason.automation') : t('bots.activity.waitingSystemHint') }
         : parsedGoalLoop.progress.summary && { summary: parsedGoalLoop.progress.blockers?.some(entry => entry.code === 'decision_failed')
         ? t('bots.activity.closeoutFailure.changed') : parsedGoalLoop.progress.summary }),

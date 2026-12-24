@@ -566,7 +566,6 @@ it('reports a refused retry to the user once instead of retrying in a loop', asy
 it('keeps real safety blockers as waiting_user decisions without closeout or duplicate notices', async () => {
   const cases: { name: string; facts: Partial<AgentBotGoalLoopFacts>; code: string }[] = [
     { name: 'busy occupancy', facts: { busy: true, executions: [] }, code: 'busy' },
-    { name: 'unrouted input', facts: { unroutedInputs: true }, code: 'unrouted_input' },
     { name: 'plan mode', facts: { planMode: true }, code: 'plan_mode' },
     { name: 'permission change', facts: { permissionMatches: false }, code: 'permission_changed' },
     { name: 'dirty worktree', facts: { closeoutBlockers: [{ code: 'files' }] }, code: 'files' },
@@ -999,6 +998,12 @@ it('rechecks a blocked input when its session becomes idle and settles the pendi
   const { runtime } = runtimeFor({ facts: async () => facts, settle, closeout,
     review: async () => JSON.stringify({ action: 'closeout_and_archive', summary: '收尾归档' }) });
   await runtime.advance(ROOT);
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({
+    state: 'waiting_system', progress: { closeoutAttempts: 0, blockers: [{ code: 'unrouted_input' }] },
+  });
+  const schedule = vi.fn();
+  await reconcileWaitingGoalReceipts(owner(), { now: 100000, busy: () => false, recover: vi.fn(), schedule });
+  expect(schedule).toHaveBeenCalledWith('lead', ROOT);
   facts.unroutedInputs = false;
   runtime.wakeIdle('unrelated');
   await runtime.idle();

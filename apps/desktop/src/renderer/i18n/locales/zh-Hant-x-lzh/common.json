@@ -16596,6 +16596,7 @@
       "archiveBusy": "此事方行、候辦或待處，未可藏。",
       "archiveConfirmed": "方核其事，既驗則清理歸檔。",
       "superseded": "後務已成，舊錄仍存",
+      "routingWait": "正核主聊所補之言，畢則自續。",
       "waitingSystem": "待系統",
       "waitingSystemHint": "後臺事畢，自續收尾，無須干預。",
       "goalNeedsVerification": "事未竟或未驗，續之乎？",

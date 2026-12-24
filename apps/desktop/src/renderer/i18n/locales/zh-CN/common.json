@@ -16596,6 +16596,7 @@
       "archiveBusy": "目标正在运行、排队或等待处理，暂不能归档。",
       "archiveConfirmed": "正在核对目标和验证结果。确认完成后将清理资源并归档。",
       "superseded": "已由后续任务完成，原记录保留",
+      "routingWait": "正在核对主聊中的补充要求。核对后会自动继续，无需重复发送。",
       "waitingSystem": "等待系统",
       "waitingSystemHint": "后台工作仍在运行，结束后会自动继续收尾。无需操作。",
       "goalNeedsVerification": "目标尚未完成或缺少验证结果。是否继续推进？",

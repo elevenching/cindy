@@ -147,7 +147,7 @@ export interface AgentBotGoalLoopPorts {
   owner: AgentBotGoalLoopOwner;
   sessionId: string;
   now?: () => number;
-  messages?: { systemWait?: string; verification: string; limit: string; retryFailed: string; changed?: string; failed?: string };
+  messages?: { routingWait?: string; systemWait?: string; verification: string; limit: string; retryFailed: string; changed?: string; failed?: string };
   facts(input: { rootId: string; loop: AgentBotGoalLoop }): Promise<AgentBotGoalLoopFacts>;
   review(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<string>;
   deliver(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; reply: string; signal: AbortSignal }): Promise<void>;
@@ -501,7 +501,7 @@ function closeoutSatisfied(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts)
 }
 
 function isSystemWaitBlocker({ code }: AgentBotGoalLoopBlocker) {
-  return code === 'busy' || code === 'automation' || code === 'window_unready';
+  return code === 'busy' || code === 'automation' || code === 'window_unready' || code === 'unrouted_input';
 }
 
 export function isRecoverableSystemWait(loop: AgentBotGoalLoop): boolean {
@@ -584,7 +584,8 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     const at = now();
     const waiting = await save({ ...loop, state: 'waiting_system', updatedAt: at,
       progress: { ...loop.progress, phase: 'waiting_system', blockers, updatedAt: at } });
-    const text = facts.scheduledWait?.detail ?? ports.messages?.systemWait ?? 'Waiting for background work. Closeout will resume automatically.';
+    const text = (blockers.some(entry => entry.code === 'unrouted_input') ? ports.messages?.routingWait : facts.scheduledWait?.detail)
+      ?? ports.messages?.systemWait ?? 'Waiting for background work. Closeout will resume automatically.';
     await publishWait(waiting, facts, `agent-bot-goal-loop:${loop.rootId}:${loop.progress.decisionKey}:system-wait`, text);
     return waiting;
   }
@@ -662,6 +663,10 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     const parsed: AgentBotGoalLoopDecision = { action: decision, summary: current.progress.summary ?? '', reply: current.progress.reply };
     const authorization = authorizeAgentBotGoalLoopDecision(current, parsed, facts);
     if (!authorization.ok) {
+      if (decision === current.requirement && decision !== 'deliver' && deliveredExecutionFacts(facts)
+        && authorization.blockers?.length && authorization.blockers.every(isSystemWaitBlocker)) {
+        return waitForSystem(current, facts, authorization.blockers);
+      }
       if (authorization.intermediate && current.progress.closeoutAttempts + 1 < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS) {
         const at = now();
         const retryLoop = await save({

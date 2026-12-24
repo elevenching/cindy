@@ -273,7 +273,8 @@ export function AgentBotGoalDetails({
                 )}
               >
                 <p className="text-12 leading-[1.6] text-[var(--text-primary)]">
-                  {statusKind === 'waiting_system' && activity.goalLoop?.summary ? activity.goalLoop.summary : t(goalStatusExplanationKey(activity))}
+                  {(statusKind === 'waiting_system' || statusKind === 'waiting' && activity.goalLoop?.state === 'waiting_user')
+                    && activity.goalLoop?.summary ? activity.goalLoop.summary : t(goalStatusExplanationKey(activity))}
                 </p>
                 {showPrimaryAction && (
                   <div className="mt-2.5 flex flex-wrap items-center gap-2">

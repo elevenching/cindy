@@ -285,7 +285,7 @@ export function goalStatusExplanationKey(item: AgentBotActivityItem): string {
 
 export function goalLatestBrief(item: AgentBotActivityItem): string {
   const loopSummary = item.goalLoop?.summary?.trim();
-  if (item.goalLoop?.state === 'waiting_system' && loopSummary) return loopSummary;
+  if ((item.goalLoop?.state === 'waiting_system' || item.goalLoop?.state === 'waiting_user') && loopSummary) return loopSummary;
   const followSummary = item.followUp?.summary?.trim();
   const resultSummary = item.executionResult?.summary?.trim();
   const latestProgress = item.projects.findLast(project => project.progress?.trim())?.progress?.trim();

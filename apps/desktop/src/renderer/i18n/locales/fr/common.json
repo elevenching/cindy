@@ -16827,6 +16827,7 @@
       "archiveBusy": "Cette activité est en cours, en file d’attente ou attend une réponse.",
       "archiveConfirmed": "Vérification de l’objectif et des résultats en cours. Une fois l’objectif atteint, les ressources seront libérées et l’objectif archivé.",
       "superseded": "Une tâche ultérieure a pris le relais. Historique conservé.",
+      "routingWait": "Vérification des consignes du chat principal en cours. La suite est automatique.",
       "waitingSystem": "En attente du système",
       "waitingSystemHint": "La clôture reprendra automatiquement à la fin des opérations en arrière-plan.",
       "goalNeedsVerification": "L’objectif reste à atteindre ou il manque des résultats de vérification. Continuer ?",

@@ -16827,6 +16827,7 @@
       "archiveBusy": "Esta atividade está em execução, em fila de espera ou aguarda uma resposta.",
       "archiveConfirmed": "A verificar o objetivo e os resultados. Após a conclusão, os recursos serão libertados e o objetivo será arquivado.",
       "superseded": "Concluída por uma tarefa posterior. Registo original mantido.",
+      "routingWait": "A verificar instruções adicionais na conversa principal. O processo continuará automaticamente.",
       "waitingSystem": "A aguardar o sistema",
       "waitingSystemHint": "O encerramento continuará automaticamente após o trabalho em segundo plano.",
       "goalNeedsVerification": "O objetivo ainda não foi atingido ou faltam resultados da verificação. Continuar?",
