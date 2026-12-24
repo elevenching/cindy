@@ -159,7 +159,7 @@ import {
   recoverDeliveredBuddySessions,
   type BuddyArchivePorts,
 } from './buddyActivityArchive.js';
-import { reopenAgentBotGoalsForDirectInput } from './agentBotActivityReopen.js';
+import { reopenAgentBotGoalsForDirectInput, settleReportedGoalRoot } from './agentBotActivityReopen.js';
 import {
   reconcileArchivedGoalLeftovers,
   restoreArchivedAgentBotGoal,
@@ -21744,6 +21744,22 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       },
       retry: async ({ loop, facts, signal }) => await retryGoalLoopExecution(owner, parent, loop.rootId, loop, facts, signal),
+      settlePrior: async loop => {
+        const { rootId, sourceInputId } = loop;
+        const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
+        if (!root || root.clientId === sourceInputId || root.target.state !== 'running'
+          || readAgentBotArchiveTime(root.agentMeta, rootId) !== null
+          || peerCoordinator.hasPendingForInput(parent, rootId, root.clientId)) return false;
+        const latest = (await visibleDuplexGoals(owner, parent, rootId)).at(-1);
+        if (latest?.id !== sourceInputId || latest.target.state !== 'completed' || !latest.target.afterDeliveryPending
+          || latest.target.pendingControl || latest.target.intent) return false;
+        const load = await loadActivityCloseout(owner, parent, rootId, await readLocalBuddy(owner, parent));
+        if (!agentBotDeliveryReady(sourceInputId, load.reports) || load.projects.some(project =>
+          closeoutSessionBusy(project.sessionId) || project.held || project.closeoutContinuation)) return false;
+        const updated = await settleReportedGoalRoot(owner, parent, rootId, sourceInputId);
+        if (updated) await broadcastMessageAgentMetaUpdate(parent, root.clientId, captureDataOwnerBroadcastScope());
+        return updated;
+      },
       settle: loop => settleDeliveredCloseout(owner, parent, loop.rootId, loop.sourceInputId),
       publish: async ({ loop, facts, key, text }) => {
         const [existingMessage] = await owner.db.select({ id: messages.id }).from(messages)
@@ -24697,7 +24713,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     const openGoalLoops = await listOpenAgentBotGoalLoops(owner.db).catch(() => []);
     for (const entry of openGoalLoops) {
-      if (entry.loop.state === 'waiting_user' && !isRecoverableSystemWait(entry.loop)) continue;
+      if (entry.loop.state === 'waiting_user' && !isRecoverableSystemWait(entry.loop)) {
+        const root = await readAgentBotActivityRoot(owner.db, entry.sessionId, entry.rootId);
+        if (root?.target.state !== 'running' || root.clientId === entry.loop.sourceInputId
+          || !entry.loop.progress.decisionEventKey?.startsWith('delivery:')) continue;
+      }
       await resumeRestoredGoalRequest(owner, entry.sessionId, entry.loop)
         .catch(() => log.warn('Agent Bot restored assignment recovery deferred'));
       goalLoopRuntimeFor(owner, entry.sessionId).schedule(entry.rootId);

@@ -1,6 +1,7 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, lt, sql } from 'drizzle-orm';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
+import { parallelBuddyTarget } from '../../shared/buddyParallelDm.js';
 import { botDelegations, messages } from '../localDb/schema.js';
 import {
   duplexMetaJson, patchAgentBotTarget, readAgentBotActivityRoot, updateAgentBotInput,
@@ -131,4 +132,28 @@ export async function reopenAgentBotGoalsForDirectInput(owner: ReopenOwner, exec
     reopened.push({ parent, rootId });
   }
   return reopened;
+}
+
+export async function settleReportedGoalRoot(owner: ReopenOwner, parent: string, rootId: string, source: string) {
+  const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
+  if (!root || root.clientId === source || root.target.state !== 'running' || root.target.pendingControl
+    || root.target.intent || root.target.followUp?.state === 'paused' || root.target.followUp?.state === 'unconfirmed') return false;
+  const [current] = await owner.db.select({ at: messages.createdAt }).from(messages)
+    .where(and(eq(messages.sessionId, parent), eq(messages.role, 'user'), eq(messages.clientId, source),
+      isNull(messages.rewindAt))).limit(1);
+  if (!current || current.at <= root.createdAt) return false;
+  const [report] = await owner.db.select({ id: messages.id }).from(messages)
+    .where(and(eq(messages.sessionId, parent), eq(messages.role, 'assistant'), isNull(messages.rewindAt),
+      lt(messages.createdAt, current.at), sql`${messages.clientId} like 'buddy-activity:result:%'
+        and json_extract(${duplexMetaJson}, '$.turnCompleted') = 1
+        and json_extract(${duplexMetaJson}, '$.buddyParallel.rootId') = ${rootId}
+        and exists(select 1 from json_each(${duplexMetaJson}, '$.buddyParallel.inputIds') where value = ${root.clientId})`)).limit(1);
+  owner.assertCurrent();
+  if (!report) return false;
+  return updateAgentBotInput(owner, parent, root.clientId, meta => {
+    const target = parallelBuddyTarget(meta, rootId);
+    if (target?.state !== 'running' || target.pendingControl || target.intent || target.followUp?.state === 'paused'
+      || target.followUp?.state === 'unconfirmed') return;
+    return patchAgentBotTarget(meta, rootId, { state: 'completed', delegated: undefined, afterDeliveryPending: undefined });
+  });
 }

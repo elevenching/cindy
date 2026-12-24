@@ -160,6 +160,7 @@ export interface AgentBotGoalLoopPorts {
     signal: AbortSignal;
   }): Promise<AgentBotGoalLoopCloseoutOutcome>;
   retry(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<AgentBotGoalLoopRetryOutcome>;
+  settlePrior?(loop: AgentBotGoalLoop): Promise<boolean>;
   settle?(loop: AgentBotGoalLoop): Promise<void>;
   publish(input: { loop: AgentBotGoalLoop; facts?: AgentBotGoalLoopFacts; key: string; text: string }): Promise<void>;
   signal: AbortSignal;
@@ -771,12 +772,27 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
       const root = await readAgentBotActivityRoot(owner.db, sessionId, rootId);
       if (!root) return;
     }
-    const facts = await ports.facts({ rootId, loop });
+    let facts = await ports.facts({ rootId, loop });
     owner.assertCurrent();
     if (ports.signal.aborted) return;
     if (closeoutSatisfied(loop, facts)) {
       await satisfy(loop, facts, facts.closeout?.summary);
       return;
+    }
+    if (loop.requirement !== 'deliver' && facts.executionState === 'delivered' && deliveredExecutionFacts(facts)
+      && !facts.busy && facts.permissionMatches && !facts.planMode && await ports.settlePrior?.(loop)) {
+      const hadPendingInput = facts.unroutedInputs;
+      facts = await ports.facts({ rootId, loop });
+      owner.assertCurrent();
+      if (ports.signal.aborted) return;
+      if (loop.state === 'waiting_user' && !facts.unroutedInputs && loop.progress.decisionEventKey === 'delivery:' + facts.executionKey
+        && ((hadPendingInput && loop.progress.decision === 'wait_user' && !loop.progress.blockers?.length)
+          || (loop.progress.decision === loop.requirement && loop.progress.blockers?.length
+            && loop.progress.blockers.every(entry => entry.code === 'changed')))) {
+        loop = await save({ ...loop, state: 'deciding', updatedAt: now(),
+          progress: { ...loop.progress, phase: 'deciding', decision: undefined, decisionKey: undefined,
+            decisionEventKey: undefined, blockers: undefined, summary: undefined, reply: undefined, closeoutAttempts: 0 } });
+      }
     }
     if (facts.busy || facts.unroutedInputs) {
       waitingForIdle.set(rootId, [sessionId, ...facts.executions.map(entry => entry.sessionId)]);

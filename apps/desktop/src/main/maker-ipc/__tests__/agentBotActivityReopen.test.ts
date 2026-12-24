@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import type { DbTransport } from '../../localDb/client/DbTransport.js';
-import { reopenAgentBotGoalsForDirectInput } from '../agentBotActivityReopen.js';
+import { reopenAgentBotGoalsForDirectInput, settleReportedGoalRoot } from '../agentBotActivityReopen.js';
 
 let sqlite: Database.Database;
 let db: ReturnType<typeof createDrizzleProxy>;
@@ -122,4 +122,16 @@ it('removes a previous archive seal only when a new direct input reopens the exe
   await reopenAgentBotGoalsForDirectInput(owner(), 'exec-1');
   expect(sqlite.prepare("SELECT json_extract(context_refs_json,'$.manualClosedAt') AS closed FROM bot_delegations").get())
     .toEqual({ closed: null });
+});
+
+it('settles a reopened older input only with its own prior receipt and a newer request', async () => {
+  seedRoot();
+  await reopenAgentBotGoalsForDirectInput(owner(), 'exec-1');
+  const settle = () => settleReportedGoalRoot(owner(), 'lead', 'root', 'new');
+  sqlite.prepare("INSERT INTO messages(id,session_id,client_id,role,content,created_at) VALUES ('new','lead','new','user','{}',200)").run();
+  expect(await settle()).toBe(false);
+  sqlite.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES ('r','lead','buddy-activity:result:exec-1','assistant','done',?,100)")
+    .run(JSON.stringify({ turnCompleted: true, buddyParallel: { rootId: 'root', inputIds: ['root'] } }));
+  expect(await settle()).toBe(true);
+  expect(await settle()).toBe(false);
 });

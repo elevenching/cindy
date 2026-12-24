@@ -1284,3 +1284,24 @@ it.each(['recurring', 'pending_decision', 'files'])('keeps %s in user control', 
   expect(closeout).not.toHaveBeenCalled();
   expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'waiting_user' });
 });
+
+it('rechecks a changed closeout only after reconciling the original delegated input', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  const seed = await seedLoop();
+  const facts = baseFacts();
+  const key = 'delivery:' + facts.executionKey;
+  await writeAgentBotGoalLoop(owner(), 'lead', ROOT, { ...seed, state: 'waiting_user',
+    events: [{ kind: 'delivery', key, at: 101 }],
+    progress: { ...seed.progress, phase: 'waiting_user', decision: 'closeout_and_archive', decisionEventKey: key,
+      closeoutAttempts: 3, blockers: [{ code: 'changed' }] } });
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: 'Verified' }));
+  const closeout = vi.fn(async () => ({ status: 'archived' as const, archived: true }));
+  const settlePrior = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const { runtime } = runtimeFor({ facts: async () => facts, review, closeout, settlePrior });
+  await runtime.advance(ROOT);
+  expect(review).not.toHaveBeenCalled();
+  await runtime.advance(ROOT);
+  expect(review).toHaveBeenCalledTimes(1);
+  expect(closeout).toHaveBeenCalledWith(expect.objectContaining({ attempt: 0 }));
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'satisfied' });
+});
