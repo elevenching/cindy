@@ -467,7 +467,7 @@ export async function readAgentBotActivityInbox(
     const closeout = source?.closeout
       ? readCloseout(source.closeout, row.delegationUpdatedAt, row.inputRevision, row.lastWorkRowid, row.lastWorkAt)
       : undefined;
-    const lifecycle = source?.lifecycle ? readLifecycleSummary(source.lifecycle, row.root) : undefined;
+    const lifecycle = source?.lifecycle ? readLifecycleSummary(source.lifecycle, row.root, row.archivedAt) : undefined;
     const parsedGoalLoop = source?.goalLoop ? readGoalLoopSummary(source.goalLoop, row.root) : undefined;
     const waitCode = parsedGoalLoop?.progress.blockers?.[0]?.code;
     const goalLoop = parsedGoalLoop ? { rootId: parsedGoalLoop.rootId, sourceInputId: parsedGoalLoop.sourceInputId,
@@ -537,8 +537,9 @@ function readGoalLoopSummary(raw: string, rootId: string) {
   }
 }
 
-function readLifecycleSummary(raw: string, rootId: string) {
+function readLifecycleSummary(raw: string, rootId: string, archivedAt: number | null) {
   const record = readAgentBotLifecycle(raw, rootId);
+  if (record?.phase === 'failed' && archivedAt !== null && archivedAt > record.updatedAt) return undefined;
   return record && { phase: record.phase, goal: record.goal, requestId: record.requestId,
     ...(record.error ? { error: record.error } : {}),
     ...(record.blockers?.length ? { blockers: record.blockers } : {}) };

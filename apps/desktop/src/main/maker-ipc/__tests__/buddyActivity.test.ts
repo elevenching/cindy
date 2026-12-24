@@ -77,6 +77,23 @@ beforeEach(() => {
 });
 afterAll(() => sqlite.close());
 
+it.each([[11, 'completed'], [31, 'failed']] as const)('compares archive time with failed lifecycle at %d', async (updatedAt, state) => {
+  const meta = {
+    buddyParallel: { rootId: 'root', state: 'completed', surface: 'agent-duplex' },
+    agentBotArchivedAt: 30,
+    agentBotLifecycle: { version: 1, rootId: 'root', goal: 'archive', phase: 'failed', requestId: 'input-1',
+      trigger: 'recovery', cleanup: true, requestedAt: 10, updatedAt, attempts: 1, error: 'task_blocked' },
+  };
+  sqlite.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES ('root','lead','root','user','{}',?,20)")
+    .run(JSON.stringify(meta));
+  const [item] = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: 'root' },
+    { botId: 'bot', clearedAt: null }, [], () => false);
+  expect(item).toMatchObject({ archivedAt: 30, state });
+  expect(Boolean(item?.failureReason)).toBe(state === 'failed');
+  expect(item?.lifecycle?.phase).toBe(state === 'failed' ? 'failed' : undefined);
+  expect(readAgentBotLifecycle(meta, 'root')?.phase).toBe('failed');
+});
+
 it('reads the durable lifecycle archive target and exposes its current phase on activity items', async () => {
   const record = { version: 1 as const, rootId: 'root', goal: 'archive' as const, phase: 'archiving' as const,
     requestId: 'input-1', trigger: 'pinned' as const, cleanup: true, sourceMessageId: 'input-1',
