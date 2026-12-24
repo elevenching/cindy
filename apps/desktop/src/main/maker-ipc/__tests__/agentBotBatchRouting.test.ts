@@ -2091,7 +2091,7 @@ it('binds a same-batch supplement to the new execution with no guessed session i
 it('repairs missing project ownership before dispatching a discussion with its screenshot', async () => {
   const text = '结合截图评估 Cindy 目标页的布局，只讨论，不改代码。';
   const reply = '我会请 Cindy 项目的执行会话评估这个布局。';
-  const task = { tool: 'dispatch_task', new_goal: { kind: 'question', title: '评估目标页布局' },
+  const task = { tool: 'dispatch_task', after_delivery: 'deliver', new_goal: { kind: 'question', title: '评估目标页布局' },
     instruction: text, attachment_ids: ['input:1'] };
   const f = await classifier(actionsBlock([{ tool: 'request_decision' }], reply),
     actionsBlock([task]), actionsBlock([{ ...task, project_path: '/work/cindy' }]));
@@ -2103,7 +2103,7 @@ it('repairs missing project ownership before dispatching a discussion with its s
   expect(answer).toMatchObject({ reply, needsDecision: true, targets: [] });
   const decision = await routeAgentBotInput({ ...request, assistantReply: reply });
   expect(decision).toMatchObject({ targets: [{ directSession: { projectPath: '/work/cindy' },
-    instruction: text, attachmentIds: ['input:1'] }] });
+    instruction: text, afterDelivery: 'deliver', attachmentIds: ['input:1'] }] });
   expect(decision).not.toHaveProperty('reply');
   expect(f.calls).toHaveLength(3);
   expect(f.calls[2]).toContain('project_path');
@@ -2112,7 +2112,7 @@ it('repairs missing project ownership before dispatching a discussion with its s
 });
 
 it('does not infer a workspace from question kind after a failed repair', async () => {
-  const invalid = actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '评审页面' },
+  const invalid = actionsBlock([{ tool: 'dispatch_task', after_delivery: 'deliver', new_goal: { kind: 'question', title: '评审页面' },
     instruction: '评审项目页面。' }]);
   const f = await classifier(invalid, invalid);
   await expect(routeAgentBotInput(f.options('review', '评审项目页面。', {
@@ -2123,12 +2123,12 @@ it('does not infer a workspace from question kind after a failed repair', async 
 
 it('routes non-project advice to a separate Bot session despite a recent project task', async () => {
   const instruction = '给我一份个人读书计划。';
-  const f = await classifier(actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '读书计划' },
+  const f = await classifier(actionsBlock([{ tool: 'dispatch_task', after_delivery: 'deliver', new_goal: { kind: 'question', title: '读书计划' },
     project_path: null, instruction }]));
   const decision = await routeAgentBotInput(f.options('personal', instruction, {
     sessionTools, assistantReply: '我会请执行会话拟一份读书计划。',
   }));
-  expect(decision).toMatchObject({ targets: [{ new: { goal: '读书计划' }, directSession: { projectPath: null }, instruction }] });
+  expect(decision).toMatchObject({ targets: [{ new: { goal: '读书计划' }, afterDelivery: 'deliver', directSession: { projectPath: null }, instruction }] });
   expect(f.calls).toHaveLength(1);
 });
 
@@ -2137,7 +2137,7 @@ it('explains a prior conclusion directly and delegates only the new assessment o
   const instruction = '再评估运输项目的抽屉方案，先不实施。';
   const reply = explanation + '我会请原任务评估新方案。';
   const f = await classifier(explanation, actionsBlock([{ tool: 'request_decision' }], reply),
-    actionsBlock([{ tool: 'dispatch_task', goal_id: '运输', task_id: 'S', instruction }]));
+    actionsBlock([{ tool: 'dispatch_task', after_delivery: 'deliver', goal_id: '运输', task_id: 'S', instruction }]));
   const first = await routeAgentBotInput(f.options('recap', '上次给的理由是什么？', { sessionTools, dialogue: [] }));
   expect(first).toMatchObject({ reply: explanation, targets: [] });
   expect(first).not.toHaveProperty('needsDecision');
@@ -2150,7 +2150,7 @@ it('explains a prior conclusion directly and delegates only the new assessment o
 
 it('separates a public answer from the private decision and preserves the full amended execution request', async () => {
   const f = await classifier('OK\n' + actionsBlock([{ tool: 'request_decision' }]), batchBlock([
-    { event_id: 1, actions: [{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '核对依赖' },
+    { event_id: 1, actions: [{ tool: 'dispatch_task', after_delivery: 'deliver', new_goal: { kind: 'question', title: '核对依赖' },
       project_path: null, instruction: '核对文件，只交报告。' }] },
     { event_id: 2, actions: [] },
   ]));
@@ -2168,7 +2168,7 @@ it('separates a public answer from the private decision and preserves the full a
 it('repairs a pending dispatch that reattaches superseded messages as constraints', async () => {
   const original = '新建目标，委托核对编号 A，只读。';
   const correction = '改用编号 B。';
-  const dispatch = { tool: 'dispatch_task', new_goal: { kind: 'question', title: '核对' },
+  const dispatch = { tool: 'dispatch_task', after_delivery: 'deliver', new_goal: { kind: 'question', title: '核对' },
     project_path: null, instruction: '只读核对编号 B。' };
   const merged = (action: typeof dispatch & { constraints?: string[] }) => batchBlock([
     { event_id: 1, actions: [action] }, { event_id: 2, actions: [] },
@@ -2184,7 +2184,7 @@ it('repairs a pending dispatch that reattaches superseded messages as constraint
 });
 
 it('accepts a batch envelope for a single pending request only when the entry matches', async () => {
-  const actions = [{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '核对' },
+  const actions = [{ tool: 'dispatch_task', after_delivery: 'deliver', new_goal: { kind: 'question', title: '核对' },
     project_path: null, instruction: '核对附件。' }];
   const single = batchBlock([{ event_id: 1, actions }]);
   const f = await classifier(single);
@@ -2218,4 +2218,41 @@ it('repairs invalid goal-loop fields before storing the review and replays only 
   expect(await routeAgentBotInput(input)).toMatchObject({ reply: JSON.stringify(valid) });
   expect(await routeAgentBotInput(input)).toMatchObject({ reply: JSON.stringify(valid) });
   expect(f.calls).toHaveLength(2);
+});
+
+it('repairs an omitted dispatch policy before creating a new project review and rejects a repeated omission', async () => {
+  const text = '查看当前目标列表，讨论筛选方案';
+  const task = { tool: 'dispatch_task', new_goal: { kind: 'project', title: '讨论筛选方案' },
+    project_path: '/work', instruction: text };
+  const incomplete = actionsBlock([task]);
+  const f = await classifier(incomplete, actionsBlock([{ ...task, after_delivery: 'deliver' }]));
+  const options = { sessionTools, assistantReply: '我会请项目执行会话查看。' };
+  expect(await routeAgentBotInput(f.options('review', text, options))).toMatchObject({
+    targets: [{ afterDelivery: 'deliver', directSession: { projectPath: '/work' } }],
+  });
+  expect(f.calls[1]).toContain('after_delivery');
+  const bad = await classifier(incomplete, incomplete);
+  await expect(routeAgentBotInput(bad.options('review', text, options))).rejects.toThrow();
+});
+
+it('keeps review and implementation policies independent across batch repairs', async () => {
+  const inspect = { tool: 'dispatch_task', after_delivery: 'deliver', new_goal: { kind: 'project', title: '审查' },
+    project_path: '/work', instruction: '只审查布局。' };
+  const change = { ...inspect, new_goal: { kind: 'project', title: '修复' },
+    after_delivery: 'closeout_and_archive', instruction: '检查并修复导出。' };
+  const batch = (review: typeof inspect) => batchBlock([
+    { event_id: 1, actions: [review] }, { event_id: 2, actions: [change] },
+  ]);
+  const initial = batch({ ...inspect, instruction: '' });
+  const route = async (review: typeof inspect) => {
+    const f = await classifier(initial, batch(review));
+    return routeAgentBotBatch([
+      f.options('review', inspect.instruction, { sessionTools, assistantReply: '会请项目审查。' }),
+      f.options('fix', change.instruction, { sessionTools, assistantReply: '会请项目检查并修复。' }),
+    ]);
+  };
+  expect(await route(inspect)).toMatchObject([
+    { targets: [{ afterDelivery: 'deliver' }] }, { targets: [{ afterDelivery: 'closeout_and_archive' }] },
+  ]);
+  await expect(route({ ...inspect, after_delivery: 'closeout_and_archive' })).rejects.toThrow();
 });

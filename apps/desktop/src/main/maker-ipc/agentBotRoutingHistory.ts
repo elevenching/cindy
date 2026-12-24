@@ -603,6 +603,9 @@ function requireTaskAssignments(actions: readonly unknown[]) {
     if (action.new_goal && action.project_path === undefined) {
       throw new AgentBotDecisionProblem('assignment', 'Set project_path for each new_goal to the exact registered project path, or null only for non-project work.');
     }
+    if (action.after_delivery === undefined && action.collaboration_mode !== 'round_robin' && action.collaboration_mode !== 'compete_and_review') {
+      throw new AgentBotDecisionProblem('assignment', 'Set after_delivery per request. Use deliver for read-only work, closeout_and_archive for changes. Preserve explicit lifecycle instructions.');
+    }
   }
 }
 
@@ -847,6 +850,10 @@ async function evaluateBatchOutput(
   return { routes, saved };
 }
 
+function dispatchPolicy(target?: RouteTarget) {
+  return target?.keepOpen ? 'keep_open' : target?.afterDelivery;
+}
+
 function assertRepairScope(
   original: string,
   routes: readonly Route[],
@@ -854,7 +861,7 @@ function assertRepairScope(
   allowFreshTarget: boolean,
 ) {
   const parsed = parseEmbeddedActionsPayload(original);
-  if (requests.length > 1) {
+  if (requests.length > 1 || parsed.actions?.some(entry => isRecord(entry) && entry.tool === 'batch_decision')) {
     if (!parsed.actions) return;
     for (let index = 0; index < requests.length; index += 1) {
       const priorEntry = parsed.actions[index];
@@ -874,7 +881,9 @@ function assertRepairScope(
       const addsControl = route.targets.some(target =>
         'activityId' in target && Boolean(target.intent)
         && !priorTargets.some(prior => prior.tool === 'control_goal' && prior.goal_id === target.activityId && prior.action === target.intent));
-      if (changesNamedTarget || addsControl || route.restoreActivityId || route.moveInputIds.length) {
+      const changesDelivery = priorTargets.some((prior, i) => prior.tool === 'dispatch_task'
+        && prior.after_delivery !== undefined && prior.after_delivery !== dispatchPolicy(route.targets[i]));
+      if (changesNamedTarget || changesDelivery || addsControl || route.restoreActivityId || route.moveInputIds.length) {
         throw new AgentBotDecisionProblem('scope', 'A repair cannot change destinations or authorize an operation.');
       }
     }
@@ -885,6 +894,7 @@ function assertRepairScope(
       .filter((entry): entry is Record<string, unknown> => isRecord(entry) && typeof entry.tool === 'string')
       .map(entry => ({
         tool: entry.tool as string,
+        afterDelivery: entry.after_delivery,
         ...(typeof entry.goal_id === 'string' && { goalId: entry.goal_id }),
         ...(isRecord(entry.new_goal) && typeof entry.new_goal.kind === 'string' && { kind: entry.new_goal.kind }),
         ...(typeof entry.action === 'string' && { action: entry.action }),
@@ -907,11 +917,13 @@ function assertRepairScope(
       return false;
     });
   const preservesOperation = route.targets.every((target, i) => {
-    const current = 'afterDelivery' in target && target.afterDelivery ? target.afterDelivery
-      : 'activityId' in target && target.intent ? target.intent : undefined;
-    if (!current) return true;
     const prior = priorTargets[i];
-    return prior?.tool === 'control_goal' ? prior.action === current : false;
+    if ('activityId' in target && target.intent) return prior?.tool === 'control_goal' && prior.action === target.intent;
+    const policy = dispatchPolicy(target);
+    if (prior?.tool !== 'dispatch_task') return !policy;
+    if (prior.afterDelivery !== undefined) return prior.afterDelivery === policy;
+    return !policy || policy === 'deliver' || policy === 'keep_open'
+      || Boolean(requests[0]?.assistantReply && policy === 'closeout_and_archive');
   });
   const freshTargetFallback = allowFreshTarget
     && !requests[0]?.input.activityRootId
@@ -922,7 +934,7 @@ function assertRepairScope(
   if ((!freshTargetFallback && changesPlan)
     || route.restoreActivityId
     || route.moveInputIds.length
-    || (!freshTargetFallback && !preservesOperation)) {
+    || ((!freshTargetFallback || priorTargets.some(prior => prior.afterDelivery !== undefined)) && !preservesOperation)) {
     throw new AgentBotDecisionProblem('scope', 'A repair cannot change destinations or authorize an operation.');
   }
 }

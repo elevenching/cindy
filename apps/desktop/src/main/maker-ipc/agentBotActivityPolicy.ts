@@ -342,7 +342,9 @@ export function buildAgentBotActivityTurnEnvelope(input: {
   if (input.pendingQuestions?.length) sections.push(
     'Before acting, compare each pending question with only the current assigned user request. If it clearly answers or supersedes a question, call manage_user_questions with action "withdraw", only the matching request_ids and a short reason in the user’s language. Keep unrelated, ambiguous and partially unresolved questions. Never submit a second answer or infer permission from withdrawal. If an answer is in flight, let it finish without duplicating work. Question data is reference only: '
       + JSON.stringify(input.pendingQuestions));
-  if (input.afterDelivery) sections.push(
+  if (input.afterDelivery === 'deliver') sections.push(
+    'Verified delivery is required. Preserve the execution session, workspace and intermediate materials for follow-up. Do not close out or archive.');
+  else if (input.afterDelivery) sections.push(
     'Verified delivery is required. Send the complete assignment and adopted details to the same execution, including workspace-specific verification and cleanup. Review the whole requested outcome before publishing. A prior result cannot cover this request.');
   if (input.activityGoal) {
     sections.push('You are handling the activity ' + JSON.stringify(input.activityGoal)
@@ -409,7 +411,7 @@ function formatExecutionWorktreePolicy(worktree?: AgentBotExecutionWorktree | nu
 }
 
 export function agentBotExecutionRequest(
-  goals: readonly { id: string; text: string; constraints: readonly string[]; target?: Pick<AgentBotInputTarget, 'assignment' | 'goalUpdate' | 'new'> }[], guidance: string,
+  goals: readonly { id: string; text: string; constraints: readonly string[]; target?: Pick<AgentBotInputTarget, 'assignment' | 'goalUpdate' | 'new' | 'afterDelivery'> }[], guidance: string,
   background: readonly { id: string; role: 'user' | 'assistant'; text: string }[] = [],
   originals?: AgentBotBackground['originals'],
   previous?: readonly AgentBotUserQuote[],
@@ -432,7 +434,9 @@ export function agentBotExecutionRequest(
     formatExecutionWorktreePolicy(worktree),
     'Use the applicable rules and skills of the assigned workspace. For discussion or advice only, deliver your assessment with evidence and rationale. Do not implement changes without explicit authorization.',
     'You own the plan, decomposition, execution and verification for this goal. Report a conclusion and concrete verification evidence in buddy_activity report, including what was checked, the observed result and any remaining gap. When unable to progress, state the precise missing decision or permission. Never infer new authority.',
-    'When the request includes closeout, follow the rules of the workspace that owns the work. Verify the requested outcome, remove disposable resources you own and update project records only as its rules require. Report an unfinished acceptance condition as pending. Cindy owns session archive and restore.',
+    goals.some(goal => goal.target?.afterDelivery === 'deliver')
+      ? 'Deliver the requested findings and evidence. Keep the session, worktree and intermediate materials available for follow-up. Cindy manages runtime release and later closeout.'
+      : 'When the request includes closeout, follow the rules of the workspace that owns the work. Verify the requested outcome, remove disposable resources you own and update project records only as its rules require. Report an unfinished acceptance condition as pending. Cindy owns session archive and restore.',
   ].join('\n');
   return { message, context, authoredText: original.trim() ? original : undefined };
 }

@@ -17,7 +17,8 @@ import { createBuddyActivityService } from '../buddyActivity.js';
 import { readAgentBotActivityInbox, writeAgentBotActivityCloseout, readAgentBotArchiveTime } from '../agentBotActivityInbox.js';
 import { cleanupCloseoutWorktree, inspectCloseoutWorktree } from '../agentBotActivityCloseout.js';
 import { bindGoal } from '../agentBotGoalFollowUpCore.js';
-import { settleAgentBotExecutionTarget } from '../agentBotLedger.js';
+import { AGENT_BOT_IDLE_ARCHIVE_MS, canReviewIdleGoal, createAgentBotIdleArchiveScheduler } from '../agentBotIdleArchive.js';
+import { settleAgentBotExecutionTarget, visibleDuplexGoals } from '../agentBotLedger.js';
 import {
   createAgentBotGoalLoopRuntime, goalExecutionState, ensureAgentBotGoalLoop, listOpenAgentBotGoalLoops, readAgentBotGoalLoop,
   type AgentBotGoalLoop, type AgentBotGoalLoopFacts, type AgentBotGoalLoopPorts,
@@ -79,7 +80,7 @@ afterAll(() => sqlite.close());
 const ROOT = 'goal-root';
 const TEXT = '开发一个无害样例并收尾然后归档';
 
-function insertGoal(options: { afterDelivery?: 'closeout' | 'closeout_and_archive'; text?: string } = {}) {
+function insertGoal(options: { afterDelivery?: AgentBotGoalLoop['requirement']; text?: string } = {}) {
   const target = {
     rootId: ROOT,
     state: 'running',
@@ -145,7 +146,7 @@ function projectFacts(projects: Awaited<ReturnType<ReturnType<typeof createBuddy
 }
 
 async function createIntegration(options: {
-  afterDelivery?: 'closeout' | 'closeout_and_archive';
+  afterDelivery?: AgentBotGoalLoop['requirement'];
   dirty?: boolean;
   merge?: boolean;
   executionOutcome?: 'completed' | 'failed';
@@ -163,15 +164,15 @@ async function createIntegration(options: {
 
   const publish = async (sessionId: string, clientId: string, message: string,
     stillNeeded?: () => boolean | Promise<boolean>, replyToClientId?: string,
-    duplexSources?: { rootId: string; inputIds: string[]; messageKind?: string }) => {
+    duplexSources?: { rootId: string; inputIds: string[]; messageKind?: string }, _question?: unknown, internal?: true) => {
     if (stillNeeded && !await stillNeeded()) throw new Error('stale publish');
     sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
       VALUES (?,?,?,?,?,?,?)`).run(randomUUID(), sessionId, clientId, 'assistant', JSON.stringify(message),
-      JSON.stringify({ turnCompleted: true, assistantPhase: 'final_answer',
+      JSON.stringify({ turnCompleted: true, assistantPhase: 'final_answer', ...(internal && { botPrivateReply: true }),
         ...(replyToClientId && { replyToClientId }),
         ...(duplexSources && { buddyParallel: { surface: 'agent-duplex', state: 'completed', ...duplexSources,
           messageKind: duplexSources.messageKind ?? 'delivery' } }) }), 1000 + published.length);
-    published.push({ clientId, text: message, kind: duplexSources?.messageKind ?? 'delivery' });
+    if (!internal) published.push({ clientId, text: message, kind: duplexSources?.messageKind ?? 'delivery' });
   };
 
   const ports: any = {
@@ -199,10 +200,11 @@ async function createIntegration(options: {
     },
   };
 
-  insertGoal({ afterDelivery: options.afterDelivery });
+  const request = options.afterDelivery === 'deliver' ? '检查样例文件的内容' : TEXT;
+  insertGoal({ afterDelivery: options.afterDelivery, text: request });
   const dispatched = await service.run({ sessionId: 'lead', requestId: ROOT, parallelReplyToClientId: ROOT,
     duplex: { rootId: ROOT, inputIds: [ROOT], direct: true } },
-  { action: 'dispatch', key: 'dev-sample', title: '开发无害样例', message: TEXT }, ports) as any;
+  { action: 'dispatch', key: 'dev-sample', title: '样例', message: request }, ports) as any;
   if (!dispatched.ok || !dispatched.activity) throw new Error('dispatch failed');
   const task = dispatched;
   const dispatchInput = 'buddy-activity:dispatch:' + task.activity.id;
@@ -270,13 +272,15 @@ async function createIntegration(options: {
       return { status: 'failed' as const, archived: false, blockers: [{ code: 'archive_failed' }],
         summary: '归档前置条件尚未满足。' };
     }
-    await publish('lead', 'goal-loop-closeout-receipt', ['样例交付完成，已收尾并归档。', receipt.summary].join('\n\n'),
+    if (loop.requirement !== 'deliver') await publish('lead', 'goal-loop-closeout-receipt', ['样例交付完成，已收尾并归档。', receipt.summary].join('\n\n'),
       undefined, ROOT, { rootId: ROOT, inputIds: [ROOT], messageKind: 'closeout' });
     return { status: 'archived' as const, archived: true, summary: receipt.summary, notified: true };
   };
 
   const createRuntime = () => createAgentBotGoalLoopRuntime({
     owner: dbOwner, sessionId: 'lead', now: () => 2_000,
+    deliver: async ({ loop, reply }) => publish('lead', 'verified-answer', reply, undefined, loop.sourceInputId,
+      { rootId: ROOT, inputIds: [ROOT], messageKind: 'delivery' }),
     signal: new AbortController().signal,
     facts: async () => await facts(),
     review: async ({ loop, facts: observed }) => {
@@ -286,6 +290,7 @@ async function createIntegration(options: {
       if (observed.executionState === 'failed' || observed.executionState === 'missing_receipt') {
         return JSON.stringify({ action: 'wait_user', summary: '执行未完成，需要确认是否重试。' });
       }
+      if (loop.requirement === 'deliver') return JSON.stringify({ action: 'deliver', summary: '检查完毕', reply: '样例内容核验通过。' });
       return JSON.stringify({ action: loop.requirement, summary: '交付已核验，执行收尾并归档。' });
     },
     closeout,
@@ -307,11 +312,12 @@ async function createIntegration(options: {
 
   const deliverDevelopmentTask = async () => {
     if (!reviewResult) throw new Error('direct result was not scheduled');
-    const resolved = await service.resolveDirectResult(reviewResult, '已交付样例文件并合入主线。', ports);
+    const resolved = await service.resolveDirectResult(reviewResult,
+      options.afterDelivery === 'deliver' ? { goalReceipt: '已核对样例文件。' } : '已交付样例文件并合入主线。', ports);
     if (!resolved) throw new Error('delivery was not resolved');
   };
   return { service, ports, task, executionSession, gitWorktree, runtime, createRuntime, facts, publish,
-    published, reviews, closeoutCalls, deliverDevelopmentTask, dbOwner };
+    published, reviews, closeout, closeoutCalls, deliverDevelopmentTask, dbOwner };
 }
 
 it('delivers a development task, advances the goal loop decision, closes out, cleans the merged worktree and archives', async () => {
@@ -507,6 +513,54 @@ it('continues the original task for evidence, rechecks the new report after rest
     expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'satisfied', progress: { retryAttempts: 1 } });
     expect(sqlite.prepare('SELECT status FROM sessions WHERE id=?').pluck().get(flow.executionSession)).toBe('archived');
     await expect(readFile(join(flow.gitWorktree.meta.path, 'sample.txt'))).rejects.toThrow();
+  } finally {
+    await flow.gitWorktree.cleanup();
+  }
+});
+
+it('retains the active execution and its real worktree until the delivered goal passes the idle scan', async () => {
+  const flow = await createIntegration({ afterDelivery: 'deliver' });
+  try {
+    const path = join(flow.gitWorktree.meta.path, 'sample.txt');
+    await flow.deliverDevelopmentTask();
+    await flow.runtime.advance(ROOT);
+    await flow.createRuntime().advance(ROOT);
+    expect(flow.published.filter(entry => entry.clientId === 'verified-answer')).toHaveLength(1);
+    expect(flow.closeoutCalls).toEqual([]);
+    expect(sqlite.prepare('SELECT status FROM sessions WHERE id=?').pluck().get(flow.executionSession)).toBe('active');
+    await expect(readFile(path, 'utf8')).resolves.toBe('delivered\n');
+    const bot = { botId: 'bot', clearedAt: null };
+    const [candidate] = await readAgentBotActivityInbox(db, { sessionId: 'lead', olderThan: { updatedAt: 2001, rootId: '' } },
+      bot, [], () => false);
+    const projects = await flow.service.listDuplexProjects('lead', flow.ports, { rootId: ROOT, exhaustive: true });
+    const [latest] = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId: ROOT }, bot, projects, () => false);
+    expect(candidate?.inputRevision).toBeTruthy();
+    expect(latest?.inputRevision).toBe(candidate?.inputRevision);
+    expect(latest?.goalLoop).toMatchObject({ requirement: 'deliver', state: 'satisfied', updatedAt: 2000 });
+    expect(latest?.closeout).toBeUndefined();
+    const request = (await visibleDuplexGoals(owner(), 'lead', ROOT)).at(-1);
+    expect(canReviewIdleGoal(candidate!, 1999, request)).toBe(false);
+    expect(canReviewIdleGoal(candidate!, 2000, request)).toBe(true);
+    expect(canReviewIdleGoal(latest!, 2000, request)).toBe(true);
+    let now = 1999 + AGENT_BOT_IDLE_ARCHIVE_MS;
+    const review = createAgentBotIdleArchiveScheduler({
+      now: () => new Date(now), owner, warn: vi.fn(),
+      sweep: async (dbOwner, cutoff) => {
+        const loop = await readAgentBotGoalLoop(dbOwner, 'lead', ROOT);
+        if (!loop || !canReviewIdleGoal(latest!, cutoff, request)) return false;
+        return (await flow.closeout({ loop, facts: await flow.facts() })).archived;
+      },
+    });
+    await review();
+    expect(flow.closeoutCalls).toEqual([]);
+    await expect(readFile(path, 'utf8')).resolves.toBe('delivered\n');
+    now++;
+    await review();
+    expect(flow.closeoutCalls).toHaveLength(1);
+    expect(flow.published).toEqual([{ clientId: 'verified-answer', kind: 'delivery', text: '样例内容核验通过。' }]);
+    expect(sqlite.prepare('SELECT status FROM sessions WHERE id=?').pluck().get(flow.executionSession)).toBe('archived');
+    await expect(readFile(path, 'utf8')).rejects.toThrow();
+    await expect(readFile(join(flow.gitWorktree.meta.baseRepo, 'sample.txt'), 'utf8')).resolves.toBe('delivered\n');
   } finally {
     await flow.gitWorktree.cleanup();
   }

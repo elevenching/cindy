@@ -1574,3 +1574,14 @@ describe('single-turn embedded cindy-actions protocol', () => {
     expect(tooMany.failures).toMatchObject([{ tool: 'dispatch_task', errorCode: 'INVALID_ARGS' }]);
   });
 });
+
+it('preserves the read-only delivery policy for a continuing project review', async () => {
+  const buffer = makeBuffer({ inputText: '继续审查，不修改项目' });
+  expect(await buffer.invoke('dispatch_task', { goal_id: 'goal-a', task_id: 'task-1', after_delivery: 'deliver' }))
+    .toMatchObject({ ok: true, staged: true });
+  expect(buffer.compile('我会请原会话继续审查。')).toMatchObject({
+    targets: [{ activityId: 'goal-a', directSession: { sessionId: 'task-1' }, afterDelivery: 'deliver' }],
+  });
+  expect(directToolInstructions).toContain('"deliver" for read-only');
+  expect(directToolInstructions).toContain('"closeout_and_archive" for changes');
+});

@@ -81,8 +81,8 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
         resume: { type: 'boolean', description: 'Set true only on explicit user resumption of a paused goal.' },
         after_delivery: {
           type: 'string',
-          enum: ['closeout', 'closeout_and_archive', 'keep_open'],
-          description: 'User-dispatched work defaults to verified closeout and archive. Preserve explicit limits, including conditional phrasing. Use keep_open when the user forbids automatic closeout or requires approval first, and closeout when only archival is excluded.',
+          enum: ['deliver', 'closeout', 'closeout_and_archive', 'keep_open'],
+          description: 'Choose by requested outcome per goal. Use deliver for read-only inspection, diagnosis, review, analysis, advice or design discussion (retain the session and workspace for 24 idle hours). Use closeout_and_archive for changes, including mixed work or editing project docs. Honor explicit lifecycle requests first, including conditional phrasing. Use keep_open for retention or approval first and closeout to exclude archive.',
         },
         instruction: {
           type: 'string',

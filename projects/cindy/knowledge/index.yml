@@ -5,7 +5,7 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot
     title: Agent Bot
-    summary: Agent Bot 由模型、助手规则、目标、任务、其他工具与技能五项组成。主聊协调与答复，项目或 Bot 自身工作区的执行会话负责专业判断和实际工作。文中说明连续追加、回执核对、自动续办与收尾归档。
+    summary: Agent Bot 由模型、助手规则、目标、任务、其他工具与技能五项组成。主聊协调与答复，项目或 Bot 自身工作区的执行会话负责专业判断和实际工作。非变更交付保留会话与工作现场，静置满 24 小时后复核归档。变更交付沿用核验收尾流程。
   - id: agent-bot-history
     title: 主聊助手会话历史与前缀缓存
     parent: agent-bot
@@ -16,13 +16,13 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-full-duplex.md
     objects: [agent-bot]
-    sources: [agent-bot-duplex-spec, duplex-direct, duplex-rules-module, duplex-dispatch-receipt, duplex-user-quotes, duplex-execution-bridge, duplex-goal-review, duplex-goal-follow-up, duplex-partner-panel, duplex-goal-header, duplex-goal-progress, duplex-desktop, duplex-router, duplex-discriminator, duplex-main-chat-tools, duplex-main-chat-tools-shared, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn, duplex-tasks, duplex-attachments, duplex-idle, duplex-closeout, duplex-activity-closeout, duplex-closeout-skill, duplex-lifecycle, duplex-activity-inbox, duplex-archive-tx]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-rules-module, duplex-dispatch-receipt, duplex-user-quotes, duplex-execution-bridge, duplex-goal-review, duplex-goal-loop, duplex-goal-follow-up, duplex-partner-panel, duplex-goal-header, duplex-goal-progress, duplex-desktop, duplex-router, duplex-discriminator, duplex-main-chat-tools, duplex-main-chat-tools-shared, duplex-reuse-policy, duplex-room, duplex-mirror, duplex-mobile, duplex-timeline, duplex-lane, duplex-workspace, duplex-project, duplex-review, duplex-host, duplex-control, duplex-routing-runtime, duplex-native-turn, duplex-tasks, duplex-attachments, duplex-idle, duplex-closeout, duplex-activity-closeout, duplex-closeout-skill, duplex-lifecycle, duplex-activity-inbox, duplex-archive-tx]
   - id: agent-bot-history-document
     title: 主聊助手会话历史与前缀缓存
     kind: document
     path: knowledge/docs/architecture/agent-bot-system-one-history.md
     objects: [agent-bot-history]
-    sources: [agent-bot-duplex-spec, duplex-direct, duplex-rules-module, duplex-execution-bridge, duplex-goal-follow-up, duplex-desktop, duplex-discriminator, duplex-main-chat-tools, duplex-main-chat-tools-shared, duplex-host, duplex-router, duplex-participant-models, duplex-provider-snapshot, duplex-history-window, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-rules-module, duplex-execution-bridge, duplex-goal-loop, duplex-goal-follow-up, duplex-desktop, duplex-discriminator, duplex-main-chat-tools, duplex-main-chat-tools-shared, duplex-host, duplex-router, duplex-participant-models, duplex-provider-snapshot, duplex-history-window, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
 relations:
   - { from: agent-bot-authority, to: agent-bot-history-document, kind: guides }
 sources:
@@ -55,6 +55,11 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/agentBotGoalReview.ts
+  - id: duplex-goal-loop
+    title: 目标验收、交付策略与重启恢复
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotGoalLoop.ts
   - id: duplex-goal-follow-up
     title: 目标的事件跟进、暂停与续办校验
     kind: code

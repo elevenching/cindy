@@ -50,7 +50,7 @@ export interface AgentBotActivityLifecycle {
 export interface AgentBotGoalLoopSummary {
   rootId: string;
   sourceInputId: string;
-  requirement: 'closeout' | 'closeout_and_archive';
+  requirement: 'deliver' | 'closeout' | 'closeout_and_archive';
   state: 'waiting_delivery' | 'deciding' | 'closing' | 'waiting_user' | 'satisfied' | 'cancelled';
   phase: string;
   attempts: number;

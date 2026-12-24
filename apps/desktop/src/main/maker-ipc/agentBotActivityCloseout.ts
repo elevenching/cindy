@@ -148,6 +148,32 @@ export async function reconcileAgentBotCloseoutTemporaries(
   return current;
 }
 
+export async function deliverAndReleaseIdleRuntimes(input: {
+  parent: string;
+  lane: string | null;
+  executions: readonly { sessionId: string }[];
+  signal: AbortSignal;
+  runtime(id: string): Session | null | undefined;
+  publish(): Promise<void>;
+  release(id: string, signal: AbortSignal, expected: Session): Promise<unknown>;
+  retained(id: string): void;
+}) {
+  const ids = new Set(input.executions.map(entry => entry.sessionId));
+  if (input.lane) ids.add(input.lane);
+  ids.delete(input.parent);
+  const runtimes = new Map([...ids].map(id => [id, input.runtime(id)]));
+  input.signal.throwIfAborted();
+  await input.publish();
+  for (const [id, expected] of runtimes) {
+    if (!expected || input.signal.aborted || input.runtime(id) !== expected) continue;
+    try {
+      await input.release(id, input.signal, expected);
+    } catch {
+      if (!input.signal.aborted) input.retained(id);
+    }
+  }
+}
+
 export async function releaseCloseoutRuntimeWhenIdle(
   release: () => Promise<AgentBotCloseoutItem['reason'] | 'absent'>,
   signal: AbortSignal,

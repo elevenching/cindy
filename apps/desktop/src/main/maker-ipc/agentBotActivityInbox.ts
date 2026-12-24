@@ -466,7 +466,7 @@ export async function readAgentBotActivityInbox(
       canSupplement: row.archivedAt === null && source?.root === row.root, projects: related, executionSessionCount: related.length,
       ...(row.archivedAt === null ? {} : { archivedAt: row.archivedAt }),
       ...(failureReason ? { failureReason } : {}),
-      ...(query.rootId && { inputRevision: row.inputRevision }),
+      ...((query.rootId || query.olderThan) && { inputRevision: row.inputRevision }),
       ...(query.transcript && { sourceClientId: row.sourceClientId, queuedInputs: queue?.count ?? 0, executionTimes }),
       ...(closeout && { closeout }),
       ...(lifecycle && { lifecycle }),

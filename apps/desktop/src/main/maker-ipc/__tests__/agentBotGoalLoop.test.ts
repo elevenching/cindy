@@ -103,13 +103,13 @@ function runtimeFor(ports: Partial<AgentBotGoalLoopPorts> & Pick<AgentBotGoalLoo
   const warn = vi.fn();
   const runtime = createAgentBotGoalLoopRuntime({
     owner: owner(), sessionId: 'lead', now: () => 1_000,
-    publish, retry, warn, signal: new AbortController().signal,
+    publish, retry, warn, deliver: vi.fn(), signal: new AbortController().signal,
     ...ports,
   });
   return { runtime, publish: ports.publish ?? publish, retry: ports.retry ?? retry, warn };
 }
 
-async function seedLoop(requirement: 'closeout' | 'closeout_and_archive' = 'closeout_and_archive'): Promise<AgentBotGoalLoop> {
+async function seedLoop(requirement: AgentBotGoalLoop['requirement'] = 'closeout_and_archive'): Promise<AgentBotGoalLoop> {
   const loop = await ensureAgentBotGoalLoop(owner(), {
     sessionId: 'lead', rootId: ROOT, sourceInputId: SOURCE, requirement, permissionMode: 'ask', now: 100,
   });
@@ -1148,4 +1148,62 @@ it('does not issue a user alert when the receipt changes between a decision and 
   const fixture = runtimeFor({ facts, review: async () => JSON.stringify({ action: 'wait_user', summary: '旧问题' }), closeout: vi.fn() });
   await fixture.runtime.advance(ROOT);
   expect(fixture.publish).not.toHaveBeenCalled();
+});
+
+it('accepts deliver only for ordinary user work, independently of project ownership', () => {
+  const work = { rootId: ROOT, state: 'running' as const, directSession: { projectPath: '/repo' }, afterDelivery: 'deliver' as const };
+  expect(bindGoal(work, true, 'ask')).toMatchObject({ afterDelivery: 'deliver', afterDeliveryPending: true, afterDeliveryPermission: 'ask' });
+  expect(bindGoal({ ...work, directSession: { sessionId: 'exec' } }, true, 'ask').afterDelivery).toBe('deliver');
+  expect(bindGoal(work, false, 'ask').afterDelivery).toBeUndefined();
+  expect(bindGoal(work, true, 'plan').afterDelivery).toBeUndefined();
+  expect(bindGoal({ ...work, keepOpen: true }, true, 'ask').afterDelivery).toBeUndefined();
+  expect(bindGoal({ ...work, collaborationMode: 'round_robin' }, true, 'ask').afterDelivery).toBeUndefined();
+});
+
+it('waits for idle, publishes a verified answer once, and accepts a new change request on the same goal', async () => {
+  insertGoal({ afterDelivery: 'deliver' });
+  const loop = await seedLoop('deliver');
+  const closeout = vi.fn();
+  const deliver = vi.fn();
+  const settle = vi.fn();
+  let facts = baseFacts({ busy: true });
+  const review = vi.fn(async () => JSON.stringify({ action: 'deliver', summary: '已核对', reply: '结果及证据' }));
+  expect(goalLoopReviewPrompt(loop, facts)).toContain('"deliver"');
+  const { runtime } = runtimeFor({ facts: async () => facts, review, closeout, deliver, settle });
+  await runtime.advance(ROOT);
+  expect(review).not.toHaveBeenCalled();
+  facts = baseFacts();
+  runtime.wakeIdle('exec');
+  await runtime.idle();
+  await runtime.advance(ROOT);
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reply: '结果及证据' }));
+  expect(settle).toHaveBeenCalledOnce();
+  expect(closeout).not.toHaveBeenCalled();
+  const delivered = await readAgentBotGoalLoop(owner(), 'lead', ROOT);
+  expect(delivered?.events.at(-1)).toMatchObject({ kind: 'delivery_result', outcome: 'delivered' });
+  expect(delivered).toMatchObject({ state: 'satisfied', updatedAt: 1000, progress: { closeoutAttempts: 0 } });
+  insertGoal({ rootId: ROOT, clientId: 'change', rootInputId: ROOT, afterDelivery: 'closeout_and_archive' });
+  const next = await ensureAgentBotGoalLoop(owner(), { sessionId: 'lead', rootId: ROOT, sourceInputId: 'change',
+    requirement: 'closeout_and_archive', permissionMode: 'ask', now: 1500 });
+  expect(next).toMatchObject({ sourceInputId: 'change', state: 'waiting_delivery', requirement: 'closeout_and_archive' });
+});
+
+it('rejects destructive review decisions for a delivery and incomplete delivery evidence', async () => {
+  insertGoal({ afterDelivery: 'deliver' });
+  const loop = await seedLoop('deliver');
+  for (const action of ['closeout', 'closeout_and_archive'] as const) {
+    expect(authorizeAgentBotGoalLoopDecision(loop, { action, summary: '完成' }, baseFacts()))
+      .toMatchObject({ ok: false, reason: 'requirement_mismatch' });
+  }
+  expect(() => readAgentBotGoalLoopDecision(JSON.stringify({ action: 'deliver', summary: '完成' }))).toThrow();
+  const facts = baseFacts();
+  facts.executions[0]!.evidence = undefined;
+  const closeout = vi.fn();
+  const deliver = vi.fn();
+  const { runtime } = runtimeFor({ facts: async () => facts, closeout, deliver,
+    review: async () => JSON.stringify({ action: 'deliver', summary: '完成', reply: '完成' }) });
+  await runtime.advance(ROOT);
+  expect(deliver).not.toHaveBeenCalled();
+  expect(closeout).not.toHaveBeenCalled();
+  expect(await readAgentBotGoalLoop(owner(), 'lead', ROOT)).toMatchObject({ state: 'waiting_user' });
 });

@@ -721,10 +721,11 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
       if (requestedModel && context.participantModels && !context.participantModels.includes(requestedModel)) {
         return reject('INVALID_ARGS', 'Requested model is not in the available participantModels list.');
       }
-      if (rawArgs.after_delivery !== undefined && rawArgs.after_delivery !== 'closeout' && rawArgs.after_delivery !== 'closeout_and_archive' && rawArgs.after_delivery !== 'keep_open') {
-        return reject('INVALID_ARGS', 'after_delivery must be "closeout", "closeout_and_archive" or "keep_open".');
+      if (rawArgs.after_delivery !== undefined && rawArgs.after_delivery !== 'deliver'
+        && rawArgs.after_delivery !== 'closeout' && rawArgs.after_delivery !== 'closeout_and_archive' && rawArgs.after_delivery !== 'keep_open') {
+        return reject('INVALID_ARGS', 'after_delivery must be "deliver", "closeout", "closeout_and_archive" or "keep_open".');
       }
-      const afterDelivery = rawArgs.after_delivery === 'closeout' || rawArgs.after_delivery === 'closeout_and_archive'
+      const afterDelivery = rawArgs.after_delivery === 'deliver' || rawArgs.after_delivery === 'closeout' || rawArgs.after_delivery === 'closeout_and_archive'
         ? rawArgs.after_delivery : undefined;
       const ctxGoalIds = (rawArgs.context_goal_ids as string[] | undefined) ?? [];
       const ctxMsgIds = (rawArgs.context_message_ids as string[] | undefined) ?? [];

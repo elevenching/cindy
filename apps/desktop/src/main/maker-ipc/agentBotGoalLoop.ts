@@ -12,12 +12,12 @@ export const MAX_AGENT_BOT_GOAL_LOOP_RETRIES = 2;
 export const MAX_AGENT_BOT_GOAL_LOOP_DECISION_FAILURES = 3;
 export const MAX_AGENT_BOT_GOAL_LOOP_EVENTS = 32;
 
-export type AgentBotGoalLoopRequirement = 'closeout' | 'closeout_and_archive';
+export type AgentBotGoalLoopRequirement = 'deliver' | 'closeout' | 'closeout_and_archive';
 export type AgentBotGoalLoopState = 'waiting_delivery' | 'deciding' | 'closing' | 'waiting_user' | 'satisfied' | 'cancelled';
 export type AgentBotGoalLoopExecutionState = 'none' | 'pending' | 'delivered' | 'failed' | 'missing_receipt' | 'delivery_visibility_pending';
-export type AgentBotGoalLoopAction = 'closeout' | 'closeout_and_archive' | 'retry' | 'wait_user' | 'complete';
+export type AgentBotGoalLoopAction = AgentBotGoalLoopRequirement | 'retry' | 'wait_user' | 'complete';
 export type AgentBotGoalLoopEventKind = 'delivery' | 'failed' | 'interrupted' | 'missing_receipt' | 'delivery_visibility_pending'
-  | 'closeout_result' | 'retry_result' | 'requirement';
+  | 'delivery_result' | 'closeout_result' | 'retry_result' | 'requirement';
 
 export interface AgentBotGoalLoopBlocker {
   code: string;
@@ -149,6 +149,7 @@ export interface AgentBotGoalLoopPorts {
   messages?: { verification: string; limit: string; retryFailed: string };
   facts(input: { rootId: string; loop: AgentBotGoalLoop }): Promise<AgentBotGoalLoopFacts>;
   review(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<string>;
+  deliver(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; reply: string; signal: AbortSignal }): Promise<void>;
   closeout(input: {
     loop: AgentBotGoalLoop;
     facts: AgentBotGoalLoopFacts;
@@ -193,7 +194,7 @@ function readGoalLoopValue(value: Record<string, unknown>, rootId: string): Agen
   const byRoot = isRecord(value.agentBotGoalLoopByRoot) ? value.agentBotGoalLoopByRoot[rootId] : undefined;
   const raw = byRoot ?? value.agentBotGoalLoop;
   if (!isRecord(raw) || raw.version !== 1 || raw.rootId !== rootId) return undefined;
-  if (raw.requirement !== 'closeout' && raw.requirement !== 'closeout_and_archive') return undefined;
+  if (raw.requirement !== 'deliver' && raw.requirement !== 'closeout' && raw.requirement !== 'closeout_and_archive') return undefined;
   if (!['waiting_delivery', 'deciding', 'closing', 'waiting_user', 'satisfied', 'cancelled'].includes(raw.state as string)) return undefined;
   if (typeof raw.sourceInputId !== 'string' || !raw.sourceInputId) return undefined;
   if (!isRecord(raw.progress) || !Array.isArray(raw.events)) return undefined;
@@ -393,11 +394,12 @@ export function readAgentBotGoalLoopDecision(raw: string): AgentBotGoalLoopDecis
   if (keys.some(key => !['action', 'summary', 'reply'].includes(key))) throw new Error('Invalid goal loop decision.');
   const action = value.action;
   const summary = typeof value.summary === 'string' ? value.summary.trim() : '';
-  if (!['closeout_and_archive', 'closeout', 'retry', 'wait_user', 'complete'].includes(action as string)
+  if (!['deliver', 'closeout_and_archive', 'closeout', 'retry', 'wait_user', 'complete'].includes(action as string)
     || !summary || summary.length > 300) throw new Error('Invalid goal loop decision.');
   const reply = value.reply;
+  if (action === 'deliver' && reply === undefined) throw new Error('Missing goal delivery.');
   if (reply !== undefined && (typeof reply !== 'string' || !reply.trim() || reply.length > 8000 || /```cindy-actions/i.test(reply)
-    || (action !== 'closeout' && action !== 'closeout_and_archive'))) throw new Error('Invalid goal delivery.');
+    || (action !== 'deliver' && action !== 'closeout' && action !== 'closeout_and_archive'))) throw new Error('Invalid goal delivery.');
   return { action: action as AgentBotGoalLoopAction, summary, ...(typeof reply === 'string' && { reply: reply.trim() }) };
 }
 
@@ -466,10 +468,7 @@ export function authorizeAgentBotGoalLoopDecision(loop: AgentBotGoalLoop, decisi
     }
     return { ok: true };
   }
-  if (decision.action === 'closeout_and_archive' && loop.requirement !== 'closeout_and_archive') {
-    return { ok: false, reason: 'requirement_mismatch', intermediate: false };
-  }
-  if (decision.action === 'closeout' && loop.requirement !== 'closeout') {
+  if (decision.action !== loop.requirement) {
     return { ok: false, reason: 'requirement_mismatch', intermediate: false };
   }
   if (facts.executionState === 'delivery_visibility_pending') {
@@ -556,10 +555,11 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
   async function satisfy(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts, summary?: string) {
     const at = now();
     await ports.settle?.(loop);
-    const key = `satisfied:${facts.archived ? 'archived' : 'closed'}`;
+    const outcome = facts.archived ? 'archived' : loop.requirement === 'deliver' ? 'delivered' : 'closed';
+    const key = `satisfied:${outcome}`;
     const events = loop.events.some(event => event.key === key) ? loop.events : [...loop.events, {
-      key, kind: 'closeout_result' as const, at,
-      outcome: facts.archived ? 'archived' : 'closed', ...(summary && { summary }),
+      key, kind: outcome === 'delivered' ? 'delivery_result' as const : 'closeout_result' as const, at,
+      outcome, ...(summary && { summary }),
     }].slice(-MAX_AGENT_BOT_GOAL_LOOP_EVENTS);
     return await save({
       ...loop, state: 'satisfied', updatedAt: at, events,
@@ -617,7 +617,7 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
       }
       facts = latest;
       let parsed = readAgentBotGoalLoopDecision(raw);
-      if ((parsed.action === 'closeout' || parsed.action === 'closeout_and_archive' || parsed.action === 'complete')
+      if (parsed.action !== 'retry' && parsed.action !== 'wait_user'
         && facts.executionState === 'delivered' && !facts.busy && !deliveredExecutionFacts(facts)) {
         const missing = facts.executions.filter(entry => !hasGoalVerification(entry)).map(entry => entry.title).join('、');
         parsed = { action: facts.canRetry ? 'retry' : 'wait_user',
@@ -671,6 +671,12 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
       return waiting;
     }
     if (parsed.action === 'complete') return await satisfy(current, facts, parsed.summary);
+    if (parsed.action === 'deliver') {
+      if (!parsed.reply) throw new Error('Missing goal delivery.');
+      await ports.deliver({ loop: current, facts, reply: parsed.reply, signal });
+      signal.throwIfAborted();
+      return await satisfy(current, facts, parsed.summary);
+    }
     if (parsed.action === 'retry') {
       const reserved = current.progress.reservedRetry === decisionKey ? current : await save({ ...current,
         progress: { ...current.progress, reservedRetry: decisionKey, retryAttempts: current.progress.retryAttempts + 1, updatedAt: now() } });
@@ -748,6 +754,7 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     }
     if (facts.busy || facts.unroutedInputs) {
       waitingForIdle.set(rootId, [sessionId, ...facts.executions.map(entry => entry.sessionId)]);
+      if (loop.requirement === 'deliver') return;
     }
     if (facts.executionState === 'pending' || facts.executionState === 'none') return;
     if (loop.state === 'waiting_user' && loop.progress.retryAttempts >= MAX_AGENT_BOT_GOAL_LOOP_RETRIES

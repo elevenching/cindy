@@ -59,9 +59,12 @@ export async function canBindGoal(owner: Owner, parent: string, target: AgentBot
 export function bindGoal(target: AgentBotInputTarget, user: boolean, permission: string | null): AgentBotInputTarget {
   const execution = user && target.directSession && !target.intent && target.collaborationMode !== 'round_robin'
     && target.collaborationMode !== 'compete_and_review';
-  const afterDelivery = target.afterDelivery ?? (execution && !target.keepOpen && permission !== 'plan' ? 'closeout_and_archive' : undefined);
+  const { afterDelivery: requested, ...base } = target;
+  const automatic = execution && !target.keepOpen && permission !== 'plan';
+  const afterDelivery = requested === 'deliver' && !automatic ? undefined
+    : requested ?? (automatic ? 'closeout_and_archive' : undefined);
   return {
-    ...target,
+    ...base,
     ...(afterDelivery && { afterDelivery, afterDeliveryPending: true as const, afterDeliveryPermission: permission }),
     ...(execution && { followUp: { state: 'active' as const, revision: 0, permission } }),
   };

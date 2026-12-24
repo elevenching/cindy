@@ -150,6 +150,10 @@ describe('agentBotActivityPolicy', () => {
     const delivery = agentBotExecutionRequest([{ id: 'delivery', text: '集成到 dev，收尾交付', constraints: [] }], '');
     expect(delivery).toMatchObject({ message: '集成到 dev，收尾交付', context: expect.stringContaining('workspace that owns the work') });
     expect(delivery.context).toContain('create_task_worktree');
+    const inspection = agentBotExecutionRequest([{ id: 'query', text: '查一下配置', constraints: [],
+      target: { afterDelivery: 'deliver' } }], '');
+    expect(inspection.context).toContain('Keep the session, worktree and intermediate materials');
+    expect(inspection.context).not.toContain('remove disposable resources');
     const unbound = agentBotExecutionRequest([{ id: 'query', text: '查一下配置', constraints: [] }], '', [], undefined, undefined, null);
     expect(unbound.context).toContain('No managed worktree is bound to this task yet');
     expect(unbound.context).toContain('{"name":"create_task_worktree","args":{}}');

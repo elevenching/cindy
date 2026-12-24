@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution } from '../agentBotCloseoutRuntime.js';
 import { patchAgentBotTarget } from '../agentBotLedger.js';
 import type { Session } from '@cindy/maker-core';
-import { shouldPublishCloseoutResult, formatDeliveredCloseoutNotice, mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle } from '../agentBotActivityCloseout.js';
+import { deliverAndReleaseIdleRuntimes, shouldPublishCloseoutResult, formatDeliveredCloseoutNotice, mergeAgentBotCloseoutText, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle } from '../agentBotActivityCloseout.js';
 
 it('keeps closeout projects scoped to the requested activity root', () => {
   const projects = [{ rootId: 'current', sessionId: 'own' }, { rootId: 'other', sessionId: 'foreign' }];
@@ -377,4 +377,30 @@ it('bounds the idle wait, preserves protected runtimes and cancels before a new 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('releases only the original dedicated runtimes after a successful delivery, even when one release fails', async () => {
+  const calls: string[] = [];
+  const sessions = new Map(['parent', 'exec', 'other', 'lane'].map(id => [id, { id } as Session]));
+  const retained = vi.fn();
+  const input = {
+    parent: 'parent', lane: 'lane', signal: new AbortController().signal,
+    executions: ['exec', 'exec', 'parent', 'missing', 'other'].map(sessionId => ({ sessionId })),
+    runtime: (id: string) => sessions.get(id),
+    release: async (id: string, signal: AbortSignal, expected: Session) => {
+      calls.push(id);
+      expect(signal.aborted).toBe(false);
+      expect(expected).toBe(sessions.get(id));
+      if (id === 'exec') throw new Error('protected');
+    },
+    retained,
+  };
+  await expect(deliverAndReleaseIdleRuntimes({ ...input, publish: async () => { throw new Error('stale'); } })).rejects.toThrow('stale');
+  expect(calls).toEqual([]);
+  await deliverAndReleaseIdleRuntimes({ ...input, publish: async () => {
+    calls.push('published');
+    sessions.set('other', { id: 'other' } as Session);
+  } });
+  expect(calls).toEqual(['published', 'exec', 'lane']);
+  expect(retained.mock.calls).toEqual([['exec']]);
 });

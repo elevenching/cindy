@@ -192,12 +192,12 @@ import { createAgentBotRoutingRuntimePool } from './agentBotRoutingRuntime.js';
 import { createAgentBotParticipantModels, resolveAgentBotMainChatRoute, resolveAgentBotModelImageSupport, selectAgentBotMainChatSelection, type AgentBotMainChatSelection } from './agentBotMainChatRoute.js';
 import { agentBotPreparation, discardAgentBotRoutingSession, routeAgentBotBatch, routeAgentBotInput, type AgentBotRoutingOptions } from './agentBotRoutingHistory.js';
 import { createNativeActivityTurnWaiters, NativeActivityIdleTimeout, publishRetriedNativeActivityReply } from './agentBotNativeTurn.js';
-import { createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
+import { AGENT_BOT_IDLE_ARCHIVE_MS, canReviewIdleGoal, createAgentBotIdleArchiveScheduler } from './agentBotIdleArchive.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
 import { readAgentBotArchiveTime, readAgentBotCloseoutReceipt, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, cleanupCloseoutWorktree, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, shouldPublishCloseoutResult, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, isCloseoutWorktreeDirectoryMissing, isProtectedCloseoutRetention, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle, removeMergedCloseoutBranch, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, cleanupCloseoutWorktree, deliverAndReleaseIdleRuntimes, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, shouldPublishCloseoutResult, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, isCloseoutWorktreeDirectoryMissing, isProtectedCloseoutRetention, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle, removeMergedCloseoutBranch, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
@@ -19928,6 +19928,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       throw new AgentBotCloseoutBlocked('changed');
     }
     const version = { updatedAt: item.updatedAt, inputRevision: item.inputRevision };
+    const idleDelivery = args.idleReview && item.goalLoop?.requirement === 'deliver';
+    const idleRequest = idleDelivery
+      ? (await visibleDuplexGoals(owner, sessionId, rootId)).findLast(goal => !goal.target.intent) : undefined;
     const lane = item.sessionId;
     const laneId = lane ?? sessionId;
     let nativeInput = checkpoint?.clientId;
@@ -19946,7 +19949,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const assertCurrent = async (checkLane = true, includeUnrouted = false) => {
       await assertScope();
       const [latest] = await readAgentBotActivityInbox(owner.db, { sessionId, rootId },
-        { botId, clearedAt }, [], owner.pending);
+        { botId, clearedAt, ...(idleDelivery && { execution: executionRuntime }) }, idleDelivery ? load.projects : [], owner.pending);
+      if (idleDelivery) {
+        const cutoff = Date.now() - AGENT_BOT_IDLE_ARCHIVE_MS;
+        if (!latest || !canReviewIdleGoal(latest, cutoff, idleRequest)
+          || load.projects.some(project => taskProtectionForBuddyArchive(project.sessionId, cutoff) !== 'clear')) {
+          throw new AgentBotCloseoutBlocked('busy');
+        }
+      }
       const pending = await hasBlockingCloseoutInput(owner, sessionId, rootId, clearedAt, sourceId, includeUnrouted);
       if (!latest?.canSupplement || latest.archivedAt !== undefined || latest.inputRevision !== version.inputRevision
         || (latest.sessionId && lane !== latest.sessionId)) throw new AgentBotCloseoutBlocked('changed');
@@ -20447,7 +20457,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           archiveAttempted ? t(archived ? 'bots.activity.lifecycleArchived' : 'bots.activity.lifecycleArchiveFailed') : '',
         ].filter(Boolean).join('\n\n')
         : failureText;
-      const publish = shouldPublishCloseoutResult(isCompleted, sourceId, args.afterDelivery);
+      const silentDelivery = args.idleReview && closeoutItem?.goalLoop?.requirement === 'deliver' && isCompleted;
+      const publish = !silentDelivery && shouldPublishCloseoutResult(isCompleted, sourceId, args.afterDelivery);
       if (text && publish) await owner.publish(sessionId, replyId, text, async () => {
         signal.throwIfAborted();
         if (args.afterDelivery && sourceId) {
@@ -21166,7 +21177,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           isNull(messages.rewindAt), start.session.clearedAt === null ? undefined : gt(messages.createdAt, start.session.clearedAt))).limit(1);
       const binding = parallelBuddyTarget(readParallelBuddyMeta(row?.meta), rootId);
       const requirement = options.requirement ?? binding?.afterDelivery;
-      if (!binding || !requirement) {
+      if (!binding || !requirement || binding.afterDelivery === 'deliver' || requirement === 'deliver') {
         return { status: 'failed', archived: false, notified: true, blockers: [{ code: 'requirement_missing' }] };
       }
       if (binding.followUp?.state === 'paused' || (binding.state !== 'completed' && binding.state !== 'failed')) {
@@ -21516,6 +21527,45 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       facts: async ({ rootId, loop }) => await readGoalLoopFacts(owner, parent, rootId, loop),
       review: async ({ loop, facts, signal }) => await reviewGoal(owner, parent, loop.rootId, goalLoopReviewPrompt(loop, facts), signal,
         undefined, readAgentBotGoalLoopDecision),
+      deliver: async ({ loop, facts, reply, signal }) => {
+        const { rootId, sourceInputId } = loop;
+        const start = await readLocalBuddy(owner, parent);
+        const clearedAt = start.session.clearedAt;
+        const key = agentBotPublicationId(rootId, sourceInputId, 'verified-delivery');
+        const load = await loadActivityCloseout(owner, parent, rootId, start);
+        const item = load.item;
+        const text = publicReply(reply);
+        if (!text || !item || item.archivedAt !== undefined || !agentBotDeliveryReady(sourceInputId, load.projects)) {
+          throw new AgentBotCloseoutBlocked('changed');
+        }
+        const current = async () => {
+          signal.throwIfAborted();
+          const active = await readAgentBotGoalLoop(owner, parent, rootId);
+          if (active?.state !== 'deciding' || active.requirement !== 'deliver' || active.sourceInputId !== sourceInputId
+            || active.progress.decisionKey !== loop.progress.decisionKey) return false;
+          const source = await readAgentBotControlSource(owner, parent, clearedAt, sourceInputId, [rootId],
+            { permissionMode: loop.permissionMode, verifiedReports: true });
+          return source?.target?.afterDelivery === 'deliver' && !source.target.pendingControl
+            && sameGoalDecisionFacts(facts, await readGoalLoopFacts(owner, parent, rootId, active));
+        };
+        const lane = item.sessionId;
+        const resources = buildCloseoutResources({
+          owner, sessionId: parent, rootId, botId: start.botId, clearedAt, lane, title: item.title, allowRetain: false, load,
+          assertCurrent: async () => {
+            if (!await current()) throw new AgentBotCloseoutBlocked('changed');
+          },
+        });
+        await deliverAndReleaseIdleRuntimes({
+          parent, lane, signal, executions: facts.executions, runtime: id => maker.getSession(id),
+          publish: async () => {
+            if (await closeoutReplyVisible(owner, parent, clearedAt, key)) return;
+            await owner.publish(parent, key, text, current, sourceInputId,
+              { rootId, inputIds: [sourceInputId], messageKind: 'delivery', routeReceipt: false });
+          },
+          release: resources.releaseRuntime,
+          retained: id => log.warn('Agent Bot delivery runtime retained', { sessionId: id }),
+        });
+      },
       closeout: async ({ loop, facts, decision, attempt, signal }) => {
         if (signal.aborted) return { status: 'failed', archived: false, notified: true };
         return await runDeliveredCloseout(owner, parent, loop.rootId, loop.sourceInputId, {
@@ -21565,7 +21615,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   triggerGoalLoop = (owner, parent, rootId, sourceId, hint) => {
     void (async () => {
       if (coordinationController.signal.aborted) return;
-      let requirement: 'closeout' | 'closeout_and_archive' | undefined;
+      let requirement: AgentBotGoalLoop['requirement'] | undefined;
       let permissionMode: string | null | undefined;
       if (sourceId) {
         const [row] = await owner.db.select({ meta: messages.agentMeta }).from(messages)
@@ -22132,8 +22182,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     owner: BuddyOwner, parent: string, item: AgentBotActivityItem,
     profile: Awaited<ReturnType<typeof readLocalBuddy>>, cutoff: number,
   ) => {
-    if (item.archivedAt !== undefined || item.followUp && ['waiting', 'paused', 'unconfirmed'].includes(item.followUp.state)) return 'skipped' as const;
-    if (item.closeout?.phase === 'completed' && item.closeout.goalStatus === 'incomplete') return 'skipped' as const;
+    const latestRequest = async () => (await visibleDuplexGoals(owner, parent, item.rootId)).findLast(goal => !goal.target.intent);
+    if (!canReviewIdleGoal(item, cutoff, await latestRequest())) return 'skipped' as const;
     if (item.closeout?.phase === 'completed' && item.closeout.goalStatus === 'completed') {
       const outcome = await archiveActivityForLifecycle(owner, profile, parent, item.rootId, {
         trigger: 'button', intent: 'archive_only', publishReceipt: false,
@@ -22145,10 +22195,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const { item: latest } = await loadActivityCloseout(owner, parent, item.rootId, current);
       if (current.botId !== profile.botId || current.session.clearedAt !== profile.session.clearedAt
         || taskProtectionForBuddyArchive(parent, cutoff) !== 'clear'
-        || !latest || latest.archivedAt !== undefined || latest.updatedAt > cutoff
-        || latest.updatedAt !== item.updatedAt || latest.inputRevision !== item.inputRevision
-        || latest.state === 'running' || latest.followUp?.revision !== item.followUp?.revision
-        || (latest.closeout?.phase === 'completed' && latest.closeout.goalStatus === 'incomplete')) {
+        || !latest || latest.updatedAt !== item.updatedAt || latest.inputRevision !== item.inputRevision
+        || latest.followUp?.revision !== item.followUp?.revision || !canReviewIdleGoal(latest, cutoff, await latestRequest())) {
         return { mode: 'done' as const, result: 'changed' as const };
       }
       return { mode: 'agent' as const, start: async (signal: AbortSignal, waitForRouting: () => Promise<void>) => {

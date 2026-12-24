@@ -91,7 +91,7 @@ export interface AgentBotInputTarget extends AgentBotActivityIdentity {
   assignment?: { original: string; text: string; topic?: string };
   intent?: AgentBotTargetIntent;
   keepOpen?: true;
-  afterDelivery?: 'closeout' | 'closeout_and_archive';
+  afterDelivery?: 'deliver' | 'closeout' | 'closeout_and_archive';
   afterDeliveryPending?: true;
   afterDeliveryPermission?: string | null;
   afterDeliveryWoken?: true;
