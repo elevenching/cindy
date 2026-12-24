@@ -153,11 +153,13 @@ import { onBotReadStateChanged } from './botReadStateStore.js';
 import { createBuddyActivityService, hasPendingAgentBotResult, isAgentBotExecutionAssignment, isAgentBotExecutionScope, isCurrentAgentBotContinuationReview, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, type DuplexCloseoutCheckpoint, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase, updateBuddyActivityObjective } from './buddyActivity.js';
 import {
   archiveDeliveredBuddySessionDetail,
+  archiveReadinessBlocker,
   createBuddyArchiveReconciler,
   inspectDeliveredBuddyArchiveDetail,
   recoverDeliveredBuddySessions,
   type BuddyArchivePorts,
 } from './buddyActivityArchive.js';
+import { reopenAgentBotGoalsForDirectInput } from './agentBotActivityReopen.js';
 import type { BuddyActivityCallback, SessionCloseoutCallback } from '@cindy/mcps';
 import { buildBotProfilePrompt } from './botProfileRuntime.js';
 import { buildDeepLink } from '../../shared/deepLinkSchemes.js';
@@ -196,7 +198,7 @@ import { AGENT_BOT_IDLE_ARCHIVE_MS, canReviewIdleGoal, createAgentBotIdleArchive
 import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntimeCleanup.js';
 import { countAgentBotActivityArchived, readAgentBotArchiveTime, readAgentBotCloseoutReceipt, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
-import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
+import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityLifecycleBlocker, type AgentBotActivityQuery, type AgentBotCloseoutItem, type AgentBotCloseoutReason } from '../../shared/agentBotActivities.js';
 import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, cleanupCloseoutWorktree, deliverAndReleaseIdleRuntimes, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, shouldPublishCloseoutResult, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, inspectCloseoutWorktreeBranch, isCloseoutWorktreeDirectoryMissing, isProtectedCloseoutRetention, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle, removeMergedCloseoutBranch, retainedWorktreeResult, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
@@ -18089,6 +18091,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   type GoalLoopHint = { outcome?: 'completed' | 'failed' | 'interrupted'; failureReason?: string };
   let scheduleDeliveredCloseout: (owner: BuddyOwner, parent: string, rootId: string, inputId: string) => void = () => {};
   let triggerGoalLoop: (owner: BuddyOwner, parent: string, rootId: string, sourceId?: string, hint?: GoalLoopHint) => void = () => {};
+  let retryAgentBotArchivesForSession: (sessionId: string) => void = () => {};
   const reconcileDuplexProjectTargets = async (owner: BuddyOwner, parent: string, rootId: string,
     inputIds: readonly string[], resume = false,
   ) => {
@@ -18570,9 +18573,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       owner.assertCurrent();
       if (!await isAgentBotExecutionScope(owner.db, session.id)) return;
       owner.assertCurrent();
-      if (await executionBridge.finish(executionPorts(owner), session.id, receipt.inputId,
-        { outcome, outputId, activeInputId: receipt.activeInputId })) return;
-      return buddyReceiptTerminal?.(session, receipt, outcome, outputId, Promise.resolve());
+      try {
+        if (await executionBridge.finish(executionPorts(owner), session.id, receipt.inputId,
+          { outcome, outputId, activeInputId: receipt.activeInputId })) return;
+        return buddyReceiptTerminal?.(session, receipt, outcome, outputId, Promise.resolve());
+      } finally {
+        retryAgentBotArchivesForSession(session.id);
+      }
     }).catch(() => log.warn('Buddy activity turn terminal could not be reconciled'));
   };
   releaseHeldBuddyReceipt = (sessionId) => {
@@ -18920,8 +18927,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const inspect = async (id: string, projects: CloseoutProject[]) => {
       const entry = { sessionId: id, title: load.item?.projects.find(task => task.sessionId === id)?.title ?? projects.at(-1)!.view.title };
       const row = await executionRow(id);
-      const protectedExecution = !row || row.source !== 'desktop' || Boolean(row.remote || row.device)
-        || isSessionSharedTaskActive(id) || (row.status !== 'active' && row.status !== 'archived');
+      const protectedReason: AgentBotCloseoutReason | undefined = !row ? 'unverified'
+        : row.source !== 'desktop' ? 'protected'
+          : row.remote || row.device ? 'remote'
+            : isSessionSharedTaskActive(id) ? 'shared'
+              : row.status !== 'active' && row.status !== 'archived' ? 'unverified' : undefined;
       const activities = await Promise.all(projects.map(async project => ({
         id: project.activityId, kind: project.kind, phase: project.view.phase, revision: project.view.revision,
         deliveryId: project.delivery?.clientId,
@@ -18932,19 +18942,29 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const delivered = activities.every(activity => activity.phase === 'completed' && activity.deliveryVisible)
         && (await Promise.all(files.map(file => fsp.access(file).then(() => true, () => false)))).every(Boolean);
       const finishedReportAt = Math.max(...projects.map(project => project.delivery?.finishedAt ?? 0));
-      const readiness = !protectedExecution && delivered && row.status === 'active'
+      const readiness = !protectedReason && delivered && row?.status === 'active'
         ? await inspectDeliveredBuddyArchiveDetail({ sessionId: id, parentSessionId: sessionId, botId, finishedReportAt }, archivePorts)
+          .catch(() => undefined)
         : undefined;
-      const deferredReason = readiness?.state === 'deferred' ? readiness.reason : undefined;
-      const fallbackBusy = readiness && readiness.state !== 'ineligible'
-        ? false
-        : Boolean(row && !row.remote && !row.device && await busy(id));
+      const readinessReason: AgentBotCloseoutReason | undefined = protectedReason
+        ?? (row?.status === 'active' && delivered && !protectedReason
+          ? (readiness
+            ? readiness.state === 'deferred'
+              ? (['viewed', 'draft', 'remote_viewed', 'window_unready'].includes(readiness.reason)
+                ? readiness.reason as AgentBotCloseoutReason : archiveReadinessBlocker(readiness))
+              : archiveReadinessBlocker(readiness)
+            : 'unverified')
+          : undefined);
+      const deferredReason = readinessReason ?? undefined;
+      const fallbackBusy = !deferredReason && Boolean(row && !row.remote && !row.device && await busy(id));
       const archiveDeferred = deferredReason !== undefined || fallbackBusy;
       const executionBusy = deferredReason === 'busy' || fallbackBusy;
-      const protectedFromArchive = protectedExecution || readiness?.state === 'ineligible';
-      if (readiness?.state === 'deferred') {
+      const protectedFromArchive = Boolean(deferredReason);
+      if (deferredReason) {
         log.info('agent-bot closeout execution blocked', {
-          stage: 'inspect', rootId, sessionId: id, reason: readiness.reason, detail: readiness.detail, status: row.status,
+          stage: 'inspect', rootId, sessionId: id, reason: deferredReason,
+          detail: readiness?.state === 'deferred' ? readiness.detail : readiness?.state === 'ineligible' ? readiness.detail : 'protected',
+          status: row?.status ?? null,
         });
       } else if (fallbackBusy) {
         log.info('agent-bot closeout execution blocked', {
@@ -20436,7 +20456,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const publishActivityCloseout = async (args: Parameters<typeof runActivityCloseout>[0], replyId: string,
     waitForRouting?: () => Promise<void>, archive = false, workResult = ''): Promise<{
       archived: boolean; completed: boolean; pending?: boolean; awaitingExecution?: boolean;
-      failureReason?: string; archiveReason?: string;
+      failureReason?: string; archiveReason?: string; archiveBlockers?: AgentBotActivityLifecycleBlocker[];
     }> => {
     const { owner, start, sessionId, rootId, sourceId, signal } = args;
     const result = await runActivityCloseout({ ...args, resultId: replyId, archiveAfterCloseout: archive ? true : undefined });
@@ -20446,6 +20466,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const completed = await result.finalize('');
       let archived = false;
       let archiveReason: string | undefined;
+      let archiveBlockers: AgentBotActivityLifecycleBlocker[] | undefined;
       const { item: closeoutItem } = await loadActivityCloseout(owner, sessionId, rootId, start);
       const goalIncomplete = closeoutItem?.closeout?.goalStatus === 'incomplete';
       const archivedSessionIds = new Set<string>();
@@ -20456,6 +20477,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }, closeoutItem.closeout.inputRevision);
           archived = outcome.ok;
           archiveReason = outcome.ok ? undefined : outcome.reason;
+          archiveBlockers = outcome.ok ? undefined : outcome.blockers;
           if (outcome.ok) for (const id of outcome.sessions ?? []) archivedSessionIds.add(id);
         }
       }
@@ -20497,7 +20519,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           : closeoutItem?.closeout?.phase === 'pending' ? t('bots.activity.closeoutPending')
             : t('bots.activity.closeoutFailed');
       return { archived, completed: isCompleted, ...(failureReason ? { failureReason } : {}),
-        ...(archiveReason ? { archiveReason } : {}) };
+        ...(archiveReason ? { archiveReason } : {}),
+        ...(archiveBlockers?.length ? { archiveBlockers } : {}) };
     } finally {
       result.release();
       if (!args.afterDelivery && !signal.aborted) triggerGoalLoop(owner, sessionId, rootId);
@@ -20994,8 +21017,41 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   type LifecycleLaunch = Omit<AgentBotLifecycleRequest, 'parent' | 'rootId'>;
-  type LifecycleHostArchiveResult = { ok: true; sessions: string[] } | { ok: false; reason: string };
+  type LifecycleHostArchiveResult =
+    | { ok: true; sessions: string[] }
+    | { ok: false; reason: string; blockers?: AgentBotActivityLifecycleBlocker[] };
   const lifecycleRuns = new Map<string, Promise<AgentBotLifecycleResult>>();
+
+  const otherActiveGoalForExecution = async (owner: BuddyOwner, executionSessionId: string, rootId: string) => {
+    const rows = await owner.client.query<{ parent: string | null; rootId: string | null }>(
+      `SELECT DISTINCT b.parent_session_id AS parent,
+        json_extract(CASE WHEN json_valid(b.context_refs_json) THEN b.context_refs_json END, '$.duplex.rootId') AS rootId
+       FROM bot_delegations b
+       WHERE coalesce(b.child_session_id, json_extract(
+           CASE WHEN json_valid(b.context_refs_json) THEN b.context_refs_json END, '$.followUp.executionSessionId')) = ?
+         AND json_extract(CASE WHEN json_valid(b.context_refs_json) THEN b.context_refs_json END, '$.duplex.rootId') IS NOT NULL
+         AND json_extract(CASE WHEN json_valid(b.context_refs_json) THEN b.context_refs_json END, '$.duplex.rootId') <> ?`,
+      [executionSessionId, rootId],
+    );
+    owner.assertCurrent();
+    for (const row of rows) {
+      if (!row.parent || !row.rootId) continue;
+      const root = await readAgentBotActivityRoot(owner.db, row.parent, row.rootId);
+      owner.assertCurrent();
+      if (root && readAgentBotArchiveTime(root.agentMeta, row.rootId) === null) return row.rootId;
+    }
+    return undefined;
+  };
+
+  const readinessCloseoutReason = (
+    readiness: Exclude<Awaited<ReturnType<typeof inspectDeliveredBuddyArchiveDetail>>, { state: 'ready' }>,
+  ): AgentBotCloseoutReason => {
+    if (readiness.state === 'deferred'
+      && ['viewed', 'draft', 'remote_viewed', 'window_unready'].includes(readiness.reason)) {
+      return readiness.reason as AgentBotCloseoutReason;
+    }
+    return archiveReadinessBlocker(readiness) ?? 'protected';
+  };
 
   const archiveActivityForLifecycle = async (
     owner: BuddyOwner, profile: Awaited<ReturnType<typeof readLocalBuddy>>,
@@ -21043,7 +21099,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const resources = buildCloseoutResources({ owner, sessionId: parent, rootId, botId, lane, title: item.title,
         clearedAt: profile.session.clearedAt, allowRetain: true, manualFinish: true, load, assertCurrent });
       const ready: string[] = [];
-      const protectedIds = new Set<string>();
+      const blockers: AgentBotActivityLifecycleBlocker[] = [];
+      const titles = new Map<string, string>();
       const closeoutProtectedIds = new Set(
         (item.closeout?.items ?? [])
           .filter(isProtectedCloseoutRetention)
@@ -21053,41 +21110,63 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const recycleScope = captureSessionRecycleScope();
       const recyclable = new Set<string>();
       const alreadyArchived: string[] = [];
+      const addBlocker = (sessionId: string, code: AgentBotCloseoutReason, detail?: string) => {
+        blockers.push({ sessionId, ...(titles.get(sessionId) ? { title: titles.get(sessionId) } : {}), code, ...(detail ? { detail } : {}) });
+      };
+      const candidates: string[] = [];
       for (const id of ids) {
         await assertCurrent();
         const [row] = await owner.db.select({ status: sessions.status, source: sessions.source,
-          remote: sessions.remoteHostId, device: sessions.agentDeviceId, worktreePath: sessions.worktreePath })
+          remote: sessions.remoteHostId, device: sessions.agentDeviceId, worktreePath: sessions.worktreePath,
+          title: sessions.title })
           .from(sessions).where(eq(sessions.id, id)).limit(1);
-        if (!row) return { ok: false, reason: 'changed' };
+        if (!row) { addBlocker(id, 'unverified', 'missing_session'); continue; }
+        if (row.title) titles.set(id, row.title);
         if (row.status === 'archived') { alreadyArchived.push(id); continue; }
         const isLane = id === lane;
-        const projectsForSession = isLane ? [] : load.projects.filter(project => project.sessionId === id);
-        const finishedReportAt = projectsForSession.length
-          ? Math.max(...projectsForSession.map(project => project.delivery?.finishedAt ?? 0))
-          : 0;
-        let isProtected = Boolean(row.remote || row.device)
-          || closeoutProtectedIds.has(id)
-          || (!isLane && (row.source !== 'desktop' || isSessionSharedTaskActive(id)));
-        if (!isProtected && !isLane && finishedReportAt > 0) {
+        if (row.remote || row.device) { addBlocker(id, 'remote', 'remote_execution'); continue; }
+        if (isSessionSharedTaskActive(id)) { addBlocker(id, 'shared', 'shared_task_active'); continue; }
+        if (isLane) {
+          if (closeoutProtectedIds.has(id)) { addBlocker(id, 'protected', 'closeout_protected'); continue; }
+        } else {
+          if (row.source !== 'desktop') { addBlocker(id, 'protected', 'foreign_source'); continue; }
+          const otherRoot = await otherActiveGoalForExecution(owner, id, rootId);
+          await assertCurrent();
+          if (otherRoot) { addBlocker(id, 'other_goal', otherRoot); continue; }
+          const projectsForSession = load.projects.filter(project => project.sessionId === id);
+          const finishedReportAt = projectsForSession.length
+            ? Math.max(...projectsForSession.map(project => project.delivery?.finishedAt ?? 0))
+            : 0;
+          if (finishedReportAt <= 0) { addBlocker(id, 'unverified', 'missing_report_time'); continue; }
           const readiness = await inspectDeliveredBuddyArchiveDetail(
             { sessionId: id, parentSessionId: parent, botId, finishedReportAt },
             archivePorts,
           ).catch(() => undefined);
-          if (!readiness) return { ok: false, reason: 'unverified' };
-          if (readiness.state === 'deferred') return { ok: false, reason: readiness.reason };
-          if (readiness.state === 'ineligible') isProtected = true;
+          await assertCurrent();
+          if (!readiness) { addBlocker(id, 'unverified', 'readiness_unavailable'); continue; }
+          if (readiness.state !== 'ready') {
+            addBlocker(id, readinessCloseoutReason(readiness), readiness.detail);
+            continue;
+          }
         }
-        if (isProtected) {
-          protectedIds.add(id);
+        if (await resources.executionBusy(id).catch(() => true)) { addBlocker(id, 'busy'); continue; }
+        candidates.push(id);
+      }
+      if (blockers.length) return { ok: false, reason: 'task_blocked', blockers };
+      for (const id of candidates) {
+        await assertCurrent();
+        if (await resources.executionBusy(id).catch(() => true)) { addBlocker(id, 'busy'); continue; }
+        const release = await resources.releaseRuntime(id, AbortSignal.timeout(5000)).catch(() => 'protected');
+        if (release && release !== 'absent') {
+          addBlocker(id, release === 'busy' ? 'busy' : release === 'runtime' ? 'runtime' : 'protected', String(release));
           continue;
         }
-        if (await resources.executionBusy(id).catch(() => true)) return { ok: false, reason: 'busy' };
-        const release = await resources.releaseRuntime(id, AbortSignal.timeout(5000)).catch(() => 'protected');
-        if (release && release !== 'absent') return { ok: false, reason: release };
         const recycled = request.intent === 'archive_only' || closeoutRevision ? [] : await resources.recycle(id).catch(() => [{ sessionId: id, title: item.title,
           state: 'pending' as const, reason: 'recycle' as const }]);
         const blocked = recycled.find(entry => entry.state === 'pending' && entry.reason === 'busy');
-        if (blocked) return { ok: false, reason: 'busy' };
+        if (blocked) { addBlocker(id, 'busy'); continue; }
+        if (maker.getSession(id)) { addBlocker(id, 'busy', 'runtime_live'); continue; }
+        if (hasFailedWrites(id)) { addBlocker(id, 'unverified', 'failed_writes'); continue; }
         const tree = worktreeStore.get(id);
         if (!closeoutRevision && request.intent !== 'archive_only' && tree && id !== lane) {
           const files = load.projects.filter(project => project.sessionId === id)
@@ -21096,11 +21175,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         ready.push(id);
       }
-      for (const id of ready) {
-        if (maker.getSession(id)) return { ok: false, reason: 'busy' };
-        if (hasFailedWrites(id)) return { ok: false, reason: 'unverified' };
-      }
-      const protectedSessions = [...protectedIds].filter(id => id !== lane);
+      if (blockers.length) return { ok: false, reason: 'task_blocked', blockers };
       const commit = async (): Promise<LifecycleHostArchiveResult> => {
         await assertCurrent();
         const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
@@ -21110,10 +21185,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const archived = await owner.client.tx('agentBot.archiveIdle', {
             parent, botId, rootId, rootInputId: root.clientId, rootMeta: root.agentMeta,
             clearedAt: profile.session.clearedAt, cutoff: Date.now(), manual: true, finishSessions: ready,
-            ...(protectedSessions.length && { protectedSessions }), closeoutRevision,
+            closeoutRevision,
             ...(request.trigger !== 'recovery' && request.trigger !== 'button' && { deferInputSettle: true as const }),
             ...(request.sourceMessageId && { completeInputIds: [request.sourceMessageId] }),
-            lane: lane && !protectedIds.has(lane) ? { id: lane, route: agentBotActivityRouteKey(parent, rootId) } : null, executions: [],
+            lane: lane && ready.includes(lane) ? { id: lane, route: agentBotActivityRouteKey(parent, rootId) } : null, executions: [],
           }, undefined, () => {
             try {
               owner.assertCurrent();
@@ -21125,8 +21200,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           owner.assertCurrent();
           if (!archived.archived) return { ok: false, reason: 'changed' };
           const missing: string[] = [];
-          for (const id of ready) {
-            if (archived.sessions.includes(id)) continue;
+          for (const id of ids) {
             const [row] = await owner.db.select({ status: sessions.status }).from(sessions)
               .where(eq(sessions.id, id)).limit(1);
             owner.assertCurrent();
@@ -21134,7 +21208,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           if (missing.length) {
             log.warn('Agent Bot lifecycle archive missed sessions', { rootId, count: missing.length });
-            return { ok: false, reason: 'archive_failed' };
+            return { ok: false, reason: 'archive_failed',
+              blockers: missing.map(id => ({ sessionId: id, ...(titles.get(id) ? { title: titles.get(id) } : {}), code: 'unverified' })) };
           }
           for (const id of archived.sessions) {
             cleanupSessionRuntimeForTerminalStatus(id, 'archived');
@@ -21271,7 +21346,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           await settleDeliveredCloseout(owner, parent, rootId, sourceId);
           return { status: 'archived', archived: true, summary: load.item.closeout.summary, notified: true };
         }
-        const blockers = archiveFailureBlockers(outcome.reason);
+        const blockers = outcome.blockers?.length
+          ? outcome.blockers.map(blocker => ({ code: blocker.code, ...(blocker.sessionId && { sessionId: blocker.sessionId }),
+            ...(blocker.title && { detail: blocker.title }) }))
+          : archiveFailureBlockers(outcome.reason);
         const failureText = t('bots.activity.lifecycleArchiveFailed');
         return { status: 'failed', archived: false, summary: failureText, blockers };
       }
@@ -21336,7 +21414,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 summary: finalItem?.closeout?.summary, notified: true });
               return { archived: Boolean(outcome.archived) };
             }
-            const blockers = closeoutBlockersFor(finalItem, archiveFailureBlockers(outcome.archiveReason));
+            const blockers = closeoutBlockersFor(finalItem, outcome.archiveBlockers?.length
+              ? outcome.archiveBlockers.map(blocker => ({ code: blocker.code,
+                ...(blocker.sessionId && { sessionId: blocker.sessionId }),
+                ...(blocker.title && { detail: blocker.title }) }))
+              : archiveFailureBlockers(outcome.archiveReason));
             finish({ status: outcome.completed ? 'failed' : 'pending', archived: false,
               summary: outcome.failureReason ?? finalItem?.closeout?.summary, blockers });
             return { archived: false };
@@ -21620,7 +21702,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!root || readAgentBotArchiveTime(root.agentMeta, loop.rootId) !== null) return;
         const blocker = loop.progress.blockers?.[0]?.code;
         const reason = blocker && ['runtime', 'delivery', 'busy', 'recycle', 'protected', 'unverified', 'files',
-          'viewed', 'draft', 'remote_viewed', 'window_unready', 'unarchived'].includes(blocker)
+          'viewed', 'draft', 'remote_viewed', 'window_unready', 'unarchived', 'team', 'shared', 'remote', 'other_goal', 'follow_up'].includes(blocker)
           ? t('bots.activity.closeoutReason.' + blocker)
           : blocker === 'inspection' ? t('bots.activity.closeoutFailure.inspection')
             : blocker === 'archive_failed' ? t('bots.activity.lifecycleArchiveFailed')
@@ -21774,7 +21856,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (!load.projects.length && !load.item.closeout) return 'skipped';
         if (load.projects.length && !agentBotDeliveryReady(undefined, load.reports)) return 'missing_verification';
         if (load.item.closeout?.phase === 'completed' && load.item.closeout.goalStatus !== 'incomplete'
-          && !load.item.closeout.items.some(item => item.state === 'pending')) return 'done';
+          && !load.item.closeout.items.some(item => item.state === 'pending'
+            || (item.state === 'retained' && item.reason === 'protected'))) return 'done';
         const signal = AbortSignal.any([coordinationController.signal, AbortSignal.timeout(15 * 60_000)]);
         try {
           const result = await runActivityCloseout({
@@ -21858,13 +21941,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (link?.sessionId) sections.push(sessionLink(link.sessionId, t('bots.activity.closeoutHistory')));
         return sections.join('\n\n');
       },
-      failureText(_context, _record, reason) {
+      failureText(_context, record, reason) {
         if (reason === 'receipt') return t('bots.activity.lifecycleReceiptFailed');
         const detail = reason === 'busy' ? t('bots.activity.archiveBusy')
           : reason === 'changed' ? t('bots.activity.archiveChanged')
             : reason === 'missing_verification' ? t('bots.activity.goalNeedsVerification')
               : reason === 'closeout_required' ? t('bots.activity.closeoutPending') : '';
-        return [t('bots.activity.lifecycleArchiveFailed'), detail].filter(Boolean).join('\n\n');
+        const blockers = (record.blockers ?? []).slice(0, 8).map(blocker => {
+          const label = (blocker.title ?? blocker.sessionId ?? '').replace(/[\r\n]/g, ' ');
+          const code = t(`bots.activity.closeoutReason.${blocker.code}`);
+          return label ? `- ${label} · ${code}` : `- ${code}`;
+        }).join('\n');
+        return [t('bots.activity.lifecycleArchiveFailed'), detail, blockers].filter(Boolean).join('\n\n');
       },
     };
   };
@@ -21897,7 +21985,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const seen = new Set<string>();
     for (const row of rows) {
       for (const record of readAgentBotLifecycles(row.meta)) {
-        if (!['pending', 'cleaning', 'archiving'].includes(record.phase)) continue;
+        const retryableBlocked = record.phase === 'failed' && Boolean(record.blockers?.length)
+          && record.blockers!.every(blocker => blocker.code === 'busy');
+        if (!['pending', 'cleaning', 'archiving'].includes(record.phase) && !retryableBlocked) continue;
         const key = JSON.stringify([row.sessionId, record.rootId]);
         if (seen.has(key)) continue;
         seen.add(key);
@@ -21915,6 +22005,50 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }));
       }
     }
+  };
+
+  const archiveRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  retryAgentBotArchivesForSession = (sessionId) => {
+    if (coordinationController.signal.aborted) return;
+    void (async () => {
+      const owner = buddyActivityOwner();
+      const rows = await owner.client.query<{ parent: string | null; rootId: string | null }>(
+        `SELECT DISTINCT b.parent_session_id AS parent,
+          json_extract(CASE WHEN json_valid(b.context_refs_json) THEN b.context_refs_json END, '$.duplex.rootId') AS rootId
+         FROM bot_delegations b
+         WHERE coalesce(b.child_session_id, json_extract(
+             CASE WHEN json_valid(b.context_refs_json) THEN b.context_refs_json END, '$.followUp.executionSessionId')) = ?
+           AND json_extract(CASE WHEN json_valid(b.context_refs_json) THEN b.context_refs_json END, '$.duplex.rootId') IS NOT NULL`,
+        [sessionId],
+      );
+      owner.assertCurrent();
+      for (const row of rows) {
+        if (!row.parent || !row.rootId) continue;
+        const root = await readAgentBotActivityRoot(owner.db, row.parent, row.rootId);
+        owner.assertCurrent();
+        if (!root || readAgentBotArchiveTime(root.agentMeta, row.rootId) !== null) continue;
+        const lifecycle = readAgentBotLifecycle(root.agentMeta, row.rootId);
+        if (lifecycle?.phase !== 'failed'
+          || (!lifecycle.blockers?.length && lifecycle.error !== 'closeout_required')) continue;
+        const key = JSON.stringify([row.parent, row.rootId]);
+        if (archiveRetryTimers.has(key)) continue;
+        const timer = setTimeout(() => {
+          archiveRetryTimers.delete(key);
+          void (async () => {
+            const currentOwner = buddyActivityOwner();
+            const latest = await readLocalBuddy(currentOwner, row.parent!).catch(() => undefined);
+            if (!latest?.duplex) return;
+            await runLifecycleArchive(currentOwner, latest, row.parent!, row.rootId!, {
+              trigger: 'recovery', intent: lifecycle.cleanup ? 'closeout' : 'archive_only', publishReceipt: true,
+              ...(lifecycle.sourceMessageId && { sourceMessageId: lifecycle.sourceMessageId }),
+              ...(lifecycle.ownerText && { ownerText: lifecycle.ownerText }),
+            }).catch(() => log.warn('Agent Bot blocked archive retry deferred'));
+          })();
+        }, 300);
+        timer.unref?.();
+        archiveRetryTimers.set(key, timer);
+      }
+    })().catch(() => log.warn('Agent Bot archive retry lookup deferred'));
   };
 
   const archiveAgentBotRoot = async (owner: BuddyOwner, parent: string, rootId: string, cutoff: number,
@@ -21982,6 +22116,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
         owner.assertCurrent();
         if (!archived.archived) return 'changed';
+        const missingArchive = await owner.db.select({ id: sessions.id, status: sessions.status }).from(sessions)
+          .where(inArray(sessions.id, ids));
+        owner.assertCurrent();
+        if (missingArchive.some(row => row.status !== 'archived') || missingArchive.length !== ids.length) {
+          log.warn('Agent Bot activity archive left an execution active', { rootId, count: ids.length - missingArchive.filter(row => row.status === 'archived').length });
+          return 'changed';
+        }
         for (const id of archived.sessions) {
           cleanupSessionRuntimeForTerminalStatus(id, 'archived');
           broadcastSessionPatched(id, { status: 'archived', archivedAt: new Date(archived.timestamp!).toISOString() }, ownerScope);
@@ -32727,7 +32868,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const runSend = () =>
         botInput?.remoteHostId ? sendToAgentAcceptedUnlocked(...args)
           : withCindyMakeProjectUse(app.getPath('userData'), botInput?.workingDir, () => sendToAgentAcceptedUnlocked(...args));
-      return isAutoResumeSend ? withPreSendAutoResumeRebuild(sessionId, runSend) : runSend();
+      const result = isAutoResumeSend ? await withPreSendAutoResumeRebuild(sessionId, runSend) : await runSend();
+      const sendOpts = args[3] as {
+        origin?: { kind?: string }; sourcePlugin?: unknown;
+        persistUserMessage?: { autoResume?: boolean; sourcePlugin?: unknown };
+      } | undefined;
+      const originKind = sendOpts?.origin?.kind;
+      const directUserInput = !isAutoResumeSend && (!originKind || originKind === 'user')
+        && !sendOpts?.sourcePlugin && !sendOpts?.persistUserMessage?.sourcePlugin;
+      const accepted = Boolean(result) && (result as { accepted?: unknown }).accepted !== false
+        && (result as { ok?: unknown }).ok !== false;
+      if (directUserInput && accepted) {
+        const owner = buddyActivityOwner();
+        void reopenAgentBotGoalsForDirectInput(owner, sessionId).then(reopened => {
+          for (const entry of reopened) triggerGoalLoop(owner, entry.parent, entry.rootId);
+        }).catch(() => log.warn('Agent Bot direct follow-up reopen deferred'));
+      }
+      return result;
     });
   };
   prepareBotSessionForImSendHolder = async (sessionId, signal) => {

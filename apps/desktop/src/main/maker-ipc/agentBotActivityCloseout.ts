@@ -31,10 +31,9 @@ export function classifyCloseoutExecutionResult(input: CloseoutExecutionClassifi
   const pendingReason: AgentBotCloseoutItem['reason'] = input.deferredReason
     ?? (input.fallbackBusy ? 'busy'
       : !input.delivered ? 'delivery'
-        : input.protectedFromArchive ? undefined
+        : input.protectedFromArchive ? 'protected'
           : input.needsProjectCleanup ? (input.worktreeKeepReason ?? 'recycle') : undefined);
   if (pendingReason) return { ...input.entry, state: 'pending', reason: pendingReason };
-  if (input.protectedFromArchive) return { ...input.entry, state: 'retained', reason: 'protected' };
   return { ...input.entry, state: input.removed ? 'recycled' : input.status === 'archived' ? 'archived' : 'retained' };
 }
 

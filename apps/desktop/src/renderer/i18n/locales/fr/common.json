@@ -16873,7 +16873,12 @@
         "draft": "La tâche contient un brouillon non envoyé",
         "remote_viewed": "La tâche est consultée sur un autre appareil connecté",
         "window_unready": "L’état de la fenêtre est encore en cours d’initialisation ; réessayez bientôt",
-        "unarchived": "Archivez la tâche d’exécution avant de recycler ses fichiers temporaires"
+        "unarchived": "Archivez la tâche d’exécution avant de recycler ses fichiers temporaires",
+        "team": "La tâche est encore gérée par une équipe active.",
+        "shared": "La tâche partagée est toujours en cours.",
+        "remote": "L’archivage d’une tâche distante n’est pas encore confirmé.",
+        "other_goal": "La tâche est encore utilisée par un autre objectif non archivé.",
+        "follow_up": "L’utilisateur a ajouté du travail dans la tâche ; l’objectif doit reprendre."
       },
       "temporaryFiles": "Fichiers temporaires",
       "temporaryFilesRecycled": "Fichiers temporaires supprimés",

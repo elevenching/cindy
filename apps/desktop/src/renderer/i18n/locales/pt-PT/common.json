@@ -16873,7 +16873,12 @@
         "draft": "A tarefa tem um rascunho por enviar",
         "remote_viewed": "A tarefa está a ser visualizada noutro dispositivo ligado",
         "window_unready": "O estado da janela ainda está a inicializar; tente novamente em breve",
-        "unarchived": "Arquive a tarefa de execução antes de reciclar os ficheiros temporários"
+        "unarchived": "Arquive a tarefa de execução antes de reciclar os ficheiros temporários",
+        "team": "A tarefa ainda é gerida por uma equipa ativa.",
+        "shared": "A tarefa partilhada ainda está em curso.",
+        "remote": "O arquivo de uma tarefa remota ainda não foi confirmado.",
+        "other_goal": "A tarefa ainda é usada por outro objetivo não arquivado.",
+        "follow_up": "O utilizador adicionou trabalho à tarefa; o objetivo deve ser retomado."
       },
       "temporaryFiles": "Ficheiros temporários",
       "temporaryFilesRecycled": "Ficheiros temporários removidos",

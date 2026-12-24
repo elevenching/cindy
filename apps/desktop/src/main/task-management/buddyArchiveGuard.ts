@@ -59,7 +59,14 @@ export const BUDDY_ARCHIVE_ROW_SQL = `SELECT candidate.*, s.created_by_session A
   EXISTS(SELECT 1 FROM orca_teams o WHERE o.lead_session_id = s.id AND o.status = 'active') AS activeTeam,
   EXISTS(SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.role IN ('ask_user', 'plan_review')
     AND m.rewind_at IS NULL AND m.created_at >= COALESCE(s.cleared_at, 0)
-    AND CASE WHEN json_valid(m.content) THEN json_extract(m.content, '$.status') = 'pending' ELSE 1 END) AS pendingDecision
+    AND CASE WHEN json_valid(m.content) THEN json_extract(m.content, '$.status') = 'pending' ELSE 1 END) AS pendingDecision,
+  EXISTS(SELECT 1 FROM messages um WHERE um.session_id = s.id AND um.role = 'user' AND um.rewind_at IS NULL
+    AND um.created_at > (${REPORT_TIME})
+    AND (um.agent_meta IS NULL OR NOT json_valid(um.agent_meta)
+      OR (coalesce(json_extract(um.agent_meta, '$.origin.kind'), 'user') = 'user'
+        AND json_extract(um.agent_meta, '$.agentBotExchange') IS NULL))
+    AND coalesce(um.client_id, '') NOT LIKE 'buddy-activity:%'
+    AND coalesce(um.client_id, '') NOT LIKE 'agent-bot-activity-%') AS directUserFollowUp
   FROM (${ARCHIVE_CANDIDATE_SELECT}) candidate JOIN sessions s ON s.id = candidate.id
   JOIN bot_delegations b ON ${EXECUTION_ID} = s.id
   WHERE s.id = ? AND ${DELIVERED}
@@ -69,8 +76,8 @@ export const BUDDY_ARCHIVE_GUARD_SQL = `SELECT id FROM (${BUDDY_ARCHIVE_ROW_SQL}
   WHERE ${IDLE_ARCHIVE_SAFETY_SQL} AND lastActivityAt <= ?
     AND duplexProject = 1 AND source = 'desktop' AND id <> parentSessionId
     AND botLinked = 0 AND activeTeam = 0 AND pendingDecision = 0 AND COALESCE(snoozedUntil, 0) <= ?
-    AND COALESCE(userSendAt, 0) <= finishedReportAt AND COALESCE(clearedAt, 0) <= finishedReportAt
-    AND activeTurnStartedAt > 0 AND activeTurnStartedAt <= finishedReportAt
+    AND COALESCE(clearedAt, 0) <= finishedReportAt AND directUserFollowUp = 0
+    AND activeTurnStartedAt > 0
     AND CASE WHEN json_valid(createdBySession) THEN
       json_extract(createdBySession, '$.kind') = 'session'
       AND json_extract(createdBySession, '$.sessionId') = parentSessionId END`;

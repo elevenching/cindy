@@ -16873,7 +16873,12 @@
         "draft": "La tarea tiene un borrador sin enviar",
         "remote_viewed": "La tarea se está viendo en otro dispositivo conectado",
         "window_unready": "El estado de la ventana aún se está inicializando; inténtalo de nuevo en un momento",
-        "unarchived": "Archiva la tarea de ejecución antes de reciclar sus archivos temporales"
+        "unarchived": "Archiva la tarea de ejecución antes de reciclar sus archivos temporales",
+        "team": "La tarea sigue gestionada por un equipo activo.",
+        "shared": "La tarea compartida sigue en curso.",
+        "remote": "No se ha confirmado el archivado de una tarea remota.",
+        "other_goal": "Otro objetivo sin archivar sigue usando la tarea.",
+        "follow_up": "El usuario añadió trabajo en la tarea; el objetivo debe reanudarse."
       },
       "temporaryFiles": "Archivos temporales",
       "temporaryFilesRecycled": "Archivos temporales eliminados",

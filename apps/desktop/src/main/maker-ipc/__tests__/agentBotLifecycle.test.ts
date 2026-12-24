@@ -11,6 +11,8 @@ it('requires a completed closeout before archive-only lifecycle control for work
   expect(archiveLifecyclePrecondition({ ...pureQa, closeout: { phase: 'pending', items: [] } })).toBe('closeout_required');
   expect(archiveLifecyclePrecondition({ ...pureQa, closeout: { phase: 'completed', goalStatus: 'incomplete', items: [] } })).toBe('closeout_required');
   expect(archiveLifecyclePrecondition({ ...pureQa, closeout: { phase: 'completed', items: [{ state: 'pending' }] } })).toBe('closeout_required');
+  expect(archiveLifecyclePrecondition({ ...pureQa, closeout: { phase: 'completed', goalStatus: 'completed',
+    items: [{ state: 'retained', reason: 'protected' }] } })).toBe('closeout_required');
   const withProject = { intent: 'archive_only' as const, projects: [{ phase: 'completed', finishedAt: 10 }] };
   expect(archiveLifecyclePrecondition(withProject)).toBe('closeout_required');
   expect(archiveLifecyclePrecondition({ ...withProject, closeout: { phase: 'completed', goalStatus: 'completed', items: [] } })).toBeUndefined();
@@ -33,7 +35,7 @@ it('prevents combined closeout from bypassing the same archive checks', () => {
 });
 
 function fixture(options: {
-  archived?: boolean; lifecycle?: AgentBotActivityLifecycle; archive?: 'ok' | 'busy' | 'verify-fail';
+  archived?: boolean; lifecycle?: AgentBotActivityLifecycle; archive?: 'ok' | 'busy' | 'task-blocked' | 'verify-fail';
   cleanup?: 'done' | 'partial' | 'failed' | 'interrupt' | 'throw';
   publish?: 'ok' | 'interrupt' | 'fail';
 } = {}) {
@@ -59,6 +61,9 @@ function fixture(options: {
     archiveHost: async () => {
       events.push('archive');
       if (settings.archive === 'busy') return { ok: false, reason: 'busy' };
+      if (settings.archive === 'task-blocked') {
+        return { ok: false, reason: 'task_blocked', blockers: [{ sessionId: 'exec-1', title: 'Task', code: 'team' }] };
+      }
       if (settings.archive === 'ok' || settings.archive === undefined) { archived = true; return { ok: true }; }
       archived = true;
       return { ok: true };
@@ -250,4 +255,23 @@ it('keeps failed button attempts in activity state without posting to the conver
   f.finishArchive();
   expect(await f.coordinator.run(request)).toMatchObject({ status: 'archived' });
   expect(f.receipts.map(item => item.kind)).toEqual(['success']);
+});
+
+it('keeps the goal open with the blocking task reason and clears it after a successful retry', async () => {
+  const f = fixture({ archive: 'task-blocked' });
+  const failed = await f.coordinator.run(f.closeout);
+  expect(failed).toMatchObject({ status: 'failed', error: 'task_blocked' });
+  expect(f.state()).toMatchObject({
+    archived: false,
+    lifecycle: { phase: 'failed', error: 'task_blocked', blockers: [{ sessionId: 'exec-1', title: 'Task', code: 'team' }] },
+  });
+  expect(f.receipts.map(item => item.kind)).toEqual(['failure']);
+  const repeated = await f.coordinator.run({ ...f.closeout, trigger: 'recovery' });
+  expect(repeated.status).toBe('failed');
+  expect(f.receipts.map(item => item.kind)).toEqual(['failure']);
+  f.finishArchive();
+  const retried = await f.coordinator.run({ ...f.closeout, trigger: 'recovery' });
+  expect(retried.status).toBe('archived');
+  expect(f.state().lifecycle).toMatchObject({ phase: 'archived', error: undefined, blockers: undefined });
+  expect(f.receipts.map(item => item.kind)).toEqual(['failure', 'success']);
 });

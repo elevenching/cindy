@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import {
   archiveDeliveredBuddySession,
   archiveDeliveredBuddySessionDetail,
+  archiveReadinessBlocker,
   createBuddyArchiveReconciler,
   inspectDeliveredBuddyArchive,
   inspectDeliveredBuddyArchiveDetail,
@@ -22,7 +23,7 @@ function fixture() {
     activeTurnStartedAt: 500, lastTurnEndedAt: 1100, userSendAt: 475,
     pinnedAt: null, hiddenAt: null, worktreePath: null as string | null, remoteHostId: null, agentDeviceId: null,
     orcaRole: null, orcaRemoteLead: null, automation: 0, goal: 0, shared: 0, queued: 0, attached: 0,
-    duplexProject: 0, botLinked: 0, activeTeam: 0, pendingDecision: 0,
+    duplexProject: 0, botLinked: 0, activeTeam: 0, pendingDecision: 0, directUserFollowUp: 0,
   };
   let busy = false;
   let protection: BuddyArchiveProtection = 'clear';
@@ -86,14 +87,23 @@ it.each([
   [{ activeTeam: 1 }, 'deferred'],
   [{ lastTurnEndedAt: 0 }, 'deferred'],
   [{ botLinked: 1 }, 'ineligible'],
-  [{ userSendAt: finishedReportAt + 1 }, 'ineligible'],
-  [{ activeTurnStartedAt: finishedReportAt + 1 }, 'ineligible'],
+  [{ directUserFollowUp: 1 }, 'ineligible'],
 ])('leaves an execution with protection %o active', async (fields, expected) => {
   const f = fixture();
   Object.assign(f.row, { duplexProject: 1, worktreePath: '/repo/.cindy-worktrees/child' }, fields);
   expect(await archiveDeliveredBuddySession(request, f.ports)).toBe(expected);
   expect(f.row.status).toBe('active');
   expect(native.patch).not.toHaveBeenCalled();
+});
+
+it('archives an idle execution after a post-delivery continuation turn has ended', async () => {
+  const f = fixture();
+  Object.assign(f.row, {
+    duplexProject: 1, worktreePath: '/repo/.cindy-worktrees/child',
+    userSendAt: finishedReportAt + 50, activeTurnStartedAt: finishedReportAt + 60, lastTurnEndedAt: finishedReportAt + 80,
+  });
+  expect(await archiveDeliveredBuddySession(request, f.ports)).toBe('archived');
+  expect(f.row.status).toBe('archived');
 });
 
 it('uses the same readiness for a delivered no-project execution in the inventory and archive', async () => {
@@ -181,6 +191,7 @@ it.each([
     state: 'deferred',
     reason: expectedReason,
     detail: protectionDetail,
+    blocker: 'busy',
   });
   expect(await archiveDeliveredBuddySessionDetail(request, ports)).toEqual({
     outcome: 'deferred',
@@ -207,5 +218,22 @@ it('preserves the exact protection reason if protection engages right before com
     reason: 'remote_viewed',
     detail: 'remote_viewed',
   });
+  expect(f.row.status).toBe('active');
+});
+
+it.each([
+  [{ activeTeam: 1 }, 'deferred', 'team', 'active_team'],
+  [{ orcaRole: 'lead' }, 'ineligible', 'team', 'orca_managed'],
+  [{ shared: 1 }, 'deferred', 'shared', 'eligibility:shared'],
+  [{ remoteHostId: 'remote-box' }, 'ineligible', 'remote', 'remote_execution'],
+  [{ directUserFollowUp: 1 }, 'ineligible', 'follow_up', 'direct_user_follow_up'],
+])('classifies archive occupancy %o as blocker %s', async (fields, state, blocker, detail) => {
+  const f = fixture();
+  f.row.duplexProject = 1;
+  Object.assign(f.row, fields);
+  const readiness = await inspectDeliveredBuddyArchiveDetail(request, f.ports);
+  expect(readiness).toMatchObject({ state, ...(state === 'deferred' && { detail }), ...(state === 'ineligible' && { detail }) });
+  expect(archiveReadinessBlocker(readiness)).toBe(blocker);
+  expect(await archiveDeliveredBuddySession(request, f.ports)).not.toBe('archived');
   expect(f.row.status).toBe('active');
 });

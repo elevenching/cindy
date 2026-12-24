@@ -16642,7 +16642,12 @@
         "draft": "此务尚有未发之草稿",
         "remote_viewed": "此务方为他器在线阅览",
         "window_unready": "窗态未备，请少顷再试",
-        "unarchived": "关联执行尚未归档，暂不可收其暂存"
+        "unarchived": "关联执行尚未归档，暂不可收其暂存",
+        "team": "執行之事仍由見在之眾管之",
+        "shared": "共行之務尚未畢",
+        "remote": "跨器而行者，未可確認其藏",
+        "other_goal": "此事仍為他未藏之標所用",
+        "follow_up": "人於事中復有所命，標須復理之"
       },
       "temporaryFiles": "暂存之件",
       "temporaryFilesRecycled": "暂存之件已收",

@@ -16642,7 +16642,12 @@
         "draft": "該任務輸入框有未送出的草稿",
         "remote_viewed": "該任務正被同帳號其他線上裝置檢視",
         "window_unready": "視窗狀態仍在初始化，請稍後重試",
-        "unarchived": "關聯執行任務尚未封存，暫不能回收其暫存檔"
+        "unarchived": "關聯執行任務尚未封存，暫不能回收其暫存檔",
+        "team": "執行任務仍由活躍團隊管理",
+        "shared": "共享任務仍在進行中",
+        "remote": "跨裝置執行任務尚無法確認歸檔",
+        "other_goal": "執行任務仍被其他未歸檔目標使用",
+        "follow_up": "使用者在任務內追加了工作，目標需重新管理"
       },
       "temporaryFiles": "暫存檔案",
       "temporaryFilesRecycled": "暫存檔案已回收",

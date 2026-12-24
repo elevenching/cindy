@@ -20,10 +20,13 @@ interface ArchiveRow extends ArchiveCandidateRow {
   botLinked: number;
   activeTeam: number;
   pendingDecision: number;
+  directUserFollowUp: number;
 }
 
 type ArchiveOutcome = 'archived' | 'deferred' | 'ineligible';
 export type BuddyArchiveDeferReason = 'busy' | 'viewed' | 'draft' | 'remote_viewed' | 'window_unready';
+export type BuddyArchiveBlockerReason =
+  | 'busy' | 'team' | 'shared' | 'remote' | 'other_goal' | 'follow_up' | 'protected' | 'unverified';
 export type ArchiveOutcomeDetail =
   | { outcome: 'archived' | 'ineligible' }
   | { outcome: 'deferred'; reason: BuddyArchiveDeferReason; detail: string };
@@ -77,8 +80,13 @@ type ArchiveReadiness =
 
 export type ArchiveReadinessDetail =
   | { state: 'ready'; lastActivityAt: number; guard?: BuddyArchiveGuard }
-  | { state: 'deferred'; reason: BuddyArchiveDeferReason; detail: string }
-  | { state: 'ineligible' };
+  | { state: 'deferred'; reason: BuddyArchiveDeferReason; detail: string; blocker?: BuddyArchiveBlockerReason }
+  | { state: 'ineligible'; reason?: BuddyArchiveBlockerReason; detail?: string };
+
+export function archiveReadinessBlocker(readiness: ArchiveReadinessDetail): BuddyArchiveBlockerReason | undefined {
+  if (readiness.state === 'ready') return;
+  return readiness.state === 'deferred' ? readiness.blocker ?? 'busy' : readiness.reason ?? 'protected';
+}
 
 function readProtectionDetail(
   { sessionId, finishedReportAt }: BuddyActivityArchiveRequest,
@@ -111,31 +119,41 @@ export async function inspectDeliveredBuddyArchiveDetail(
   ports: BuddyArchivePorts,
 ): Promise<ArchiveReadinessDetail> {
   const { sessionId: id, parentSessionId, botId, finishedReportAt } = request;
-  if (id === parentSessionId) return { state: 'ineligible' };
+  if (id === parentSessionId) return { state: 'ineligible', reason: 'protected' };
   ports.assertCurrent();
   const row = await ports.client.queryOne<ArchiveRow>(BUDDY_ARCHIVE_ROW_SQL, [id, parentSessionId, botId, finishedReportAt]);
   ports.assertCurrent();
-  if (!row || row.status !== 'active' || row.source !== 'desktop' || row.botLinked
-    || (row.userSendAt ?? 0) > finishedReportAt || (row.clearedAt ?? 0) > finishedReportAt
-    || !row.activeTurnStartedAt || row.activeTurnStartedAt > finishedReportAt
-    || parseSessionCreatedBy(row.createdBySession)?.sessionId !== parentSessionId) return { state: 'ineligible' };
+  if (!row || row.status !== 'active') return { state: 'ineligible', reason: 'unverified', detail: 'session_unavailable' };
+  if (row.source !== 'desktop' || row.botLinked || parseSessionCreatedBy(row.createdBySession)?.sessionId !== parentSessionId) {
+    return { state: 'ineligible', reason: 'protected', detail: 'ownership' };
+  }
+  if ((row.clearedAt ?? 0) > finishedReportAt) return { state: 'ineligible', reason: 'protected', detail: 'cleared_after_report' };
+  if (row.directUserFollowUp) return { state: 'ineligible', reason: 'follow_up', detail: 'direct_user_follow_up' };
+  if (row.remoteHostId || row.agentDeviceId) return { state: 'ineligible', reason: 'remote', detail: 'remote_execution' };
+  if (row.activeTeam) return { state: 'deferred', reason: 'busy', detail: 'active_team', blocker: 'team' };
+  if (row.orcaRole || row.orcaRemoteLead) return { state: 'ineligible', reason: 'team', detail: 'orca_managed' };
+  if (!row.activeTurnStartedAt) return { state: 'ineligible', reason: 'unverified', detail: 'missing_turn' };
 
   const guard = row.duplexProject ? { parentSessionId, botId, finishedReportAt } : undefined;
   const candidate = guard ? { ...row, worktreePath: null, agentBotExecution: 0 } : row;
   const reason = taskArchiveKeepReason(candidate, { now: Date.now(), days: 0, busy: false, protection: noWindowProtection });
-  if (reason === 'managed' || reason === 'unknown' && !row.attached
-    || readProtectionDetail(request, ports) === 'restored') return { state: 'ineligible' };
-  if (reason) return { state: 'deferred', reason: 'busy', detail: 'eligibility:' + reason };
-  if (row.activeTeam) return { state: 'deferred', reason: 'busy', detail: 'active_team' };
-  if (row.pendingDecision) return { state: 'deferred', reason: 'busy', detail: 'pending_decision' };
-  if ((row.snoozedUntil ?? 0) > Date.now()) return { state: 'deferred', reason: 'busy', detail: 'snoozed' };
-  if (!await ports.restoreQueue(id)) return { state: 'deferred', reason: 'busy', detail: 'queue_unrestored' };
+  if (readProtectionDetail(request, ports) === 'restored') return { state: 'ineligible', reason: 'protected', detail: 'restored' };
+  if (reason === 'managed') return { state: 'ineligible', reason: 'protected', detail: 'managed' };
+  if (reason === 'unknown' && !row.attached) return { state: 'ineligible', reason: row.remoteHostId || row.agentDeviceId ? 'remote' : 'unverified', detail: 'unknown_owner' };
+  if (reason) {
+    const blocker: BuddyArchiveBlockerReason = reason === 'shared' ? 'shared'
+      : reason === 'viewed' || reason === 'draft' ? 'busy' : 'busy';
+    return { state: 'deferred', reason: 'busy', detail: 'eligibility:' + reason, blocker };
+  }
+  if (row.pendingDecision) return { state: 'deferred', reason: 'busy', detail: 'pending_decision', blocker: 'busy' };
+  if ((row.snoozedUntil ?? 0) > Date.now()) return { state: 'deferred', reason: 'busy', detail: 'snoozed', blocker: 'busy' };
+  if (!await ports.restoreQueue(id)) return { state: 'deferred', reason: 'busy', detail: 'queue_unrestored', blocker: 'busy' };
   const beforeProbe = classifyImmediateBlocker(request, ports);
-  if (beforeProbe) return { state: 'deferred', ...beforeProbe };
-  if (await ports.isTurnLeaseActive(id)) return { state: 'deferred', reason: 'busy', detail: 'turn_lease' };
-  if (await ports.hasBackgroundWork(id)) return { state: 'deferred', reason: 'busy', detail: 'background_work' };
+  if (beforeProbe) return { state: 'deferred', ...beforeProbe, blocker: 'busy' };
+  if (await ports.isTurnLeaseActive(id)) return { state: 'deferred', reason: 'busy', detail: 'turn_lease', blocker: 'busy' };
+  if (await ports.hasBackgroundWork(id)) return { state: 'deferred', reason: 'busy', detail: 'background_work', blocker: 'busy' };
   const afterProbe = classifyImmediateBlocker(request, ports);
-  if (afterProbe) return { state: 'deferred', ...afterProbe };
+  if (afterProbe) return { state: 'deferred', ...afterProbe, blocker: 'busy' };
   ports.assertCurrent();
   return { state: 'ready', lastActivityAt: row.lastActivityAt, guard };
 }

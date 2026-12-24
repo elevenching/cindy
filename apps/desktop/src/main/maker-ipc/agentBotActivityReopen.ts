@@ -1,0 +1,134 @@
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import type { DbClient } from '../localDb/client/DbClient.js';
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
+import { botDelegations, messages } from '../localDb/schema.js';
+import {
+  duplexMetaJson, patchAgentBotTarget, readAgentBotActivityRoot, updateAgentBotInput,
+} from './agentBotLedger.js';
+import { readAgentBotGoalLoop, writeAgentBotGoalLoop } from './agentBotGoalLoop.js';
+
+interface ReopenOwner {
+  db: DbClient['drizzle'];
+  client: DbClient;
+  assertCurrent(): void;
+}
+
+export interface ReopenedAgentBotGoal {
+  parent: string;
+  rootId: string;
+}
+
+function metadataPath(rootId: string, key: 'agentBotArchivedAt' | 'agentBotRestoredAt' | 'agentBotCloseout' | 'agentBotLifecycle') {
+  return /^activity-[a-f0-9]{40}$/.test(rootId) ? `$.${key}ByRoot."${rootId}"` : '$.' + key;
+}
+
+function reopenContext(context: Record<string, unknown>) {
+  const {
+    continuation: _continuation, checkpoint: _checkpoint, heldTerminal: _heldTerminal,
+    currentReply: _currentReply, directHeld: _directHeld, reportHash: _reportHash,
+    conclusion: _conclusion, evidence: _evidence, finishedReportAt: _finishedReportAt,
+    verificationAssignmentId: _verificationAssignmentId, closeoutContinuation: _closeoutContinuation,
+    missingReceipt: _missingReceipt, startupPaused: _startupPaused, decisionAnswer: _decisionAnswer,
+    dismissedDecisionInputId: _dismissedDecisionInputId, workerWait: _workerWait,
+    ...rest
+  } = context;
+  return { ...rest, phase: 'working' };
+}
+
+export async function reopenAgentBotGoalsForDirectInput(owner: ReopenOwner, executionSessionId: string): Promise<ReopenedAgentBotGoal[]> {
+  owner.assertCurrent();
+  const rows = await owner.client.query<{
+    id: string; parentSessionId: string | null; contextRefsJson: string | null;
+    status: string; runSequence: number; completionDeliveredAt: number | null;
+  }>(
+    `SELECT b.id, b.parent_session_id AS parentSessionId, b.context_refs_json AS contextRefsJson,
+      b.status, b.run_sequence AS runSequence, b.completion_delivered_at AS completionDeliveredAt
+     FROM bot_delegations b
+     WHERE coalesce(b.child_session_id, json_extract(
+       CASE WHEN json_valid(b.context_refs_json) THEN b.context_refs_json END, '$.followUp.executionSessionId')) = ?
+       AND json_extract(CASE WHEN json_valid(b.context_refs_json) THEN b.context_refs_json END,
+         '$.duplex.rootId') IS NOT NULL`,
+    [executionSessionId],
+  );
+  owner.assertCurrent();
+  const reopened: ReopenedAgentBotGoal[] = [];
+  for (const row of rows) {
+    const parent = row.parentSessionId;
+    if (!parent) continue;
+    let context: Record<string, unknown>;
+    try {
+      context = JSON.parse(row.contextRefsJson ?? '{}') as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const duplex = context.duplex && typeof context.duplex === 'object'
+      ? context.duplex as { rootId?: unknown } : undefined;
+    const rootId = typeof duplex?.rootId === 'string' ? duplex.rootId : undefined;
+    if (!rootId || context.cancellation || context.closeoutContinuation || context.continuation) continue;
+    const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
+    owner.assertCurrent();
+    if (!root) continue;
+    const activeDelegation = row.status === 'running' && ['working', 'verifying', 'retrying'].includes(String(context.phase));
+    const targetRunning = root.target.state === 'running' || root.target.state === 'accepted';
+    if (activeDelegation && targetRunning) continue;
+    const now = Date.now();
+    const nextContext = reopenContext(context);
+    if (!activeDelegation) {
+      const [updated] = await drizzleForWrite(owner.client, owner.assertCurrent).update(botDelegations)
+        .set({
+          status: 'running', runSequence: row.runSequence + 1, completionDeliveredAt: null, completedAt: null,
+          updatedAt: now, contextRefsJson: JSON.stringify(nextContext),
+        })
+        .where(and(eq(botDelegations.id, row.id), eq(botDelegations.runSequence, row.runSequence),
+          eq(botDelegations.contextRefsJson, row.contextRefsJson ?? '')))
+        .returning({ id: botDelegations.id });
+      owner.assertCurrent();
+      if (!updated) continue;
+    }
+    const running = await updateAgentBotInput(owner, parent, root.clientId,
+      meta => patchAgentBotTarget(meta, rootId, { state: 'running' }));
+    owner.assertCurrent();
+    if (!running) continue;
+    const [latest] = await owner.db.select({ meta: messages.agentMeta }).from(messages)
+      .where(and(eq(messages.sessionId, parent), eq(messages.clientId, root.clientId),
+        eq(messages.role, 'user'), isNull(messages.rewindAt))).limit(1);
+    owner.assertCurrent();
+    if (latest?.meta) {
+      await drizzleForWrite(owner.client, owner.assertCurrent).update(messages)
+        .set({ agentMeta: sql`json_remove(${duplexMetaJson}, ${metadataPath(rootId, 'agentBotArchivedAt')},
+          ${metadataPath(rootId, 'agentBotRestoredAt')}, ${metadataPath(rootId, 'agentBotCloseout')},
+          ${metadataPath(rootId, 'agentBotLifecycle')})` })
+        .where(and(eq(messages.sessionId, parent), eq(messages.clientId, root.clientId),
+          eq(messages.role, 'user'), isNull(messages.rewindAt), eq(messages.agentMeta, latest.meta)));
+      owner.assertCurrent();
+    }
+    const loop = await readAgentBotGoalLoop(owner, parent, rootId);
+    if (loop && loop.state !== 'cancelled') {
+      await writeAgentBotGoalLoop(owner, parent, rootId, {
+        ...loop,
+        state: 'waiting_delivery',
+        updatedAt: now,
+        progress: {
+          ...loop.progress,
+          phase: 'awaiting_delivery',
+          attempts: 0,
+          closeoutAttempts: 0,
+          retryAttempts: 0,
+          reservedRetry: undefined,
+          decision: undefined,
+          decisionKey: undefined,
+          decisionEventKey: undefined,
+          blockers: undefined,
+          summary: undefined,
+          reply: undefined,
+          failureCount: undefined,
+          lastError: undefined,
+          updatedAt: now,
+        },
+      });
+      owner.assertCurrent();
+    }
+    reopened.push({ parent, rootId });
+  }
+  return reopened;
+}

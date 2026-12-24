@@ -16642,7 +16642,12 @@
         "draft": "该任务输入框有未发送的草稿",
         "remote_viewed": "该任务正被同账号其他在线设备查看",
         "window_unready": "窗口状态仍在初始化，请稍后重试",
-        "unarchived": "关联执行任务尚未归档，暂不能回收其临时文件"
+        "unarchived": "关联执行任务尚未归档，暂不能回收其临时文件",
+        "team": "执行任务仍由活跃团队管理",
+        "shared": "共享任务仍在进行中",
+        "remote": "跨设备执行任务尚无法确认归档",
+        "other_goal": "执行任务仍被其他未归档目标使用",
+        "follow_up": "用户在任务内追加了工作，目标需重新管理"
       },
       "temporaryFiles": "临时文件",
       "temporaryFilesRecycled": "临时文件已回收",

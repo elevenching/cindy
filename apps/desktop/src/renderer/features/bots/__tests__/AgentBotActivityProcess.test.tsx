@@ -409,9 +409,11 @@ describe('AgentBotActivityProcess', () => {
     expect(header.getAllByText('bots.activity.lifecyclePending').length).toBeGreaterThan(0);
     const pendingButton = header.getByRole('button', { name: 'bots.activity.closeoutRetry' });
     expect(pendingButton.hasAttribute('disabled')).toBe(true);
-    h.rows = [{ ...h.rows[0]!, lifecycle: { phase: 'failed', goal: 'archive', requestId: 'input-1', error: 'busy' } }];
+    h.rows = [{ ...h.rows[0]!, lifecycle: { phase: 'failed', goal: 'archive', requestId: 'input-1', error: 'task_blocked',
+      blockers: [{ sessionId: 'exec-1', title: 'Team task', code: 'team' }] } }];
     view.rerender(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
     expect(header.getAllByText('bots.activity.lifecycleArchiveFailed').length).toBeGreaterThan(0);
+    expect(header.getByText(/Team task.*closeoutReason\.team/)).toBeTruthy();
     const retry = header.getByRole('button', { name: 'bots.activity.closeoutRetry' });
     expect(retry.hasAttribute('disabled')).toBe(false);
     fireEvent.click(retry);

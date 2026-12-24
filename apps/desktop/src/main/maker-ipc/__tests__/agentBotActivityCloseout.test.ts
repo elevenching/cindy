@@ -141,7 +141,7 @@ it('records specific occupied resources and starts a fresh receipt after a suppl
   expect(receipts.at(-1)?.items).toMatchObject([{ state: 'recycled' }]);
 });
 
-it('retains a protected execution without blocking closeout while still blocking busy or undelivered executions', () => {
+it('blocks closeout for a protected execution while keeping busy or undelivered blocking reasons', () => {
   const entry = { sessionId: 'taken-over', title: 'Taken over execution' };
   const retained = classifyCloseoutExecutionResult({
     entry,
@@ -153,7 +153,7 @@ it('retains a protected execution without blocking closeout while still blocking
     removed: false,
     status: 'active',
   });
-  expect(retained).toEqual({ ...entry, state: 'retained', reason: 'protected' });
+  expect(retained).toEqual({ ...entry, state: 'pending', reason: 'protected' });
   expect(closeoutInventoryBlockers({
     executions: [{
       ...entry,
@@ -165,7 +165,7 @@ it('retains a protected execution without blocking closeout while still blocking
       result: retained,
     }],
     temporary: [],
-  }, [])).toEqual([]);
+  }, [])).toEqual([{ sessionId: 'taken-over', reason: 'protected' }]);
 
   expect(classifyCloseoutExecutionResult({
     entry,
@@ -301,3 +301,18 @@ it('keeps ignored evidence after a second clean merged check and archives the se
   expect(retainedWorktreeResult(item).state).toBe('pending');
   expect(retainedWorktreeResult({ ...item, reason: 'busy' }, { ...base, status: 'clean_merged' }).reason).toBe('busy');
 });
+it.each(['team', 'shared', 'remote', 'other_goal', 'follow_up'] as const)(
+  'keeps closeout pending with the explicit %s blocker reason', reason => {
+    const entry = { sessionId: 'exec-1', title: 'Execution' };
+    expect(classifyCloseoutExecutionResult({
+      entry,
+      deferredReason: reason,
+      fallbackBusy: false,
+      delivered: true,
+      protectedFromArchive: true,
+      needsProjectCleanup: true,
+      worktreeKeepReason: 'protected',
+      removed: false,
+      status: 'active',
+    })).toEqual({ ...entry, state: 'pending', reason });
+  });

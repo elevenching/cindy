@@ -557,7 +557,7 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
-  it.each([false, true])('archives an activity while preserving an active protected execution session (inline=%s)', async useInlineWorker => {
+  it.each([false, true])('blocks activity archive and rolls back when a remote execution session is still active (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
       await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
@@ -584,20 +584,19 @@ describe('db worker tx handlers', () => {
       await client.exec("INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta) VALUES ('input', 'lead', 'root', 'user', 'request', 50, ?)", [rootMeta]);
       await client.exec("INSERT INTO bot_delegations VALUES ('activity:protected', 'protected-exec', 'lead', 'bot', 1, 'completed', 105, ?)",
         [JSON.stringify({ phase: 'completed', finishedReportAt: 100, duplex: { rootId: 'root' } })]);
-      const result = await client.tx<{ archived: boolean; sessions: string[] }>('agentBot.archiveIdle', {
+      await expect(client.tx('agentBot.archiveIdle', {
         parent: 'lead', botId: 'bot', rootId: 'root', rootInputId: 'root', rootMeta, clearedAt: null,
         lane: { id: 'lane', route: 'route' }, cutoff: Date.now(), manual: true as const,
         finishSessions: ['lane'], executions: [],
-      });
-      expect(result).toMatchObject({ archived: true, sessions: ['lane'] });
+      })).rejects.toThrow('Agent Bot archive session is not ready.');
       expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'protected-exec'")).toEqual({ status: 'active' });
-      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'lane'")).toEqual({ status: 'archived' });
+      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'lane'")).toEqual({ status: 'active' });
       expect(await client.queryOne("SELECT json_extract(agent_meta, '$.agentBotArchivedAt') AS archived FROM messages WHERE id = 'input'"))
-        .toEqual({ archived: expect.any(Number) });
+        .toEqual({ archived: null });
     }, { useInlineWorker });
   });
 
-  it.each([false, true])('preserves a local protected desktop execution session and archives the activity (inline=%s)', async useInlineWorker => {
+  it.each([false, true])('blocks activity archive and rolls back when a local protected execution remains active (inline=%s)', async useInlineWorker => {
     await withClient(async client => {
       await client.exec('ALTER TABLE sessions ADD COLUMN last_activity_at INTEGER');
       await client.exec('ALTER TABLE sessions ADD COLUMN hidden_at INTEGER');
@@ -628,17 +627,16 @@ describe('db worker tx handlers', () => {
         [JSON.stringify({ phase: 'completed', finishedReportAt: 100, duplex: { rootId: 'root' } })]);
       await client.exec("INSERT INTO bot_delegations VALUES ('activity:bot-source', 'other-source', 'lead', 'bot', 2, 'completed', 105, ?)",
         [JSON.stringify({ phase: 'completed', finishedReportAt: 100, duplex: { rootId: 'root' } })]);
-      const result = await client.tx<{ archived: boolean; sessions: string[] }>('agentBot.archiveIdle', {
+      await expect(client.tx('agentBot.archiveIdle', {
         parent: 'lead', botId: 'bot', rootId: 'root', rootInputId: 'root', rootMeta, clearedAt: null,
         lane: { id: 'lane', route: 'route' }, cutoff: Date.now(), manual: true as const,
         finishSessions: ['lane', 'local-protected'], protectedSessions: ['local-protected'], executions: [],
-      });
-      expect(result).toMatchObject({ archived: true, sessions: ['lane'] });
+      })).rejects.toThrow('Agent Bot protected execution blocks archive.');
       expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'local-protected'")).toEqual({ status: 'active' });
       expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'other-source'")).toEqual({ status: 'active' });
-      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'lane'")).toEqual({ status: 'archived' });
+      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'lane'")).toEqual({ status: 'active' });
       expect(await client.queryOne("SELECT json_extract(agent_meta, '$.agentBotArchivedAt') AS archived FROM messages WHERE id = 'input'"))
-        .toEqual({ archived: expect.any(Number) });
+        .toEqual({ archived: null });
     }, { useInlineWorker });
   });
 
@@ -708,8 +706,10 @@ describe('db worker tx handlers', () => {
           VALUES ('receipt', 'lead', 'buddy-activity:result:test', 'assistant', 'Done', 102, ?, 110)`, [JSON.stringify(delivery)]);
         await expect(archive(200)).resolves.toMatchObject({ archived: false });
         await client.exec("UPDATE messages SET rewind_at=NULL WHERE id='receipt'");
-        await client.exec("UPDATE sessions SET user_send_at=106 WHERE id='execution'");
+        await client.exec("INSERT INTO messages (id, session_id, client_id, role, content, created_at) VALUES ('direct-follow-up', 'execution', 'direct-follow-up', 'user', 'follow up', 106)");
         await expect(archive(200)).resolves.toMatchObject({ archived: false });
+        await client.exec("DELETE FROM messages WHERE id='direct-follow-up'");
+        await client.exec("UPDATE sessions SET user_send_at=106 WHERE id='execution'");
         await client.exec("UPDATE sessions SET user_send_at=NULL WHERE id='execution'");
       }
       const archived = await archive(200);
@@ -797,9 +797,10 @@ describe('db worker tx handlers', () => {
       await expect(archiveProject()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       await client.exec(`UPDATE bot_delegations SET completion_delivered_at = 121`);
       await expect(client.tx('sessions.setTerminalStatus', projectStatus)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-      await client.exec(`UPDATE sessions SET user_send_at = 110 WHERE id = 'project-execution'`);
+      await client.exec(`INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+        VALUES ('project-follow-up', 'project-execution', 'project-follow-up', 'user', 'work', 110)`);
       await expect(archiveProject()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-      await client.exec(`UPDATE sessions SET user_send_at = NULL WHERE id = 'project-execution'`);
+      await client.exec(`DELETE FROM messages WHERE id = 'project-follow-up'`);
       await client.exec(`UPDATE bot_delegations SET context_refs_json = json_set(context_refs_json, '$.continuation', json('{}'))`);
       await expect(archiveProject()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       await client.exec(`UPDATE bot_delegations SET context_refs_json = ?`, [report]);

@@ -525,7 +525,8 @@ function readGoalLoopSummary(raw: string, rootId: string) {
 function readLifecycleSummary(raw: string, rootId: string) {
   const record = readAgentBotLifecycle(raw, rootId);
   return record && { phase: record.phase, goal: record.goal, requestId: record.requestId,
-    ...(record.error ? { error: record.error } : {}) };
+    ...(record.error ? { error: record.error } : {}),
+    ...(record.blockers?.length ? { blockers: record.blockers } : {}) };
 }
 
 function readCloseout(

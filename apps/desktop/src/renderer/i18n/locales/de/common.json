@@ -16724,7 +16724,12 @@
         "draft": "Die Aufgabe enthält einen nicht gesendeten Entwurf",
         "remote_viewed": "Die Aufgabe wird auf einem anderen verbundenen Gerät angezeigt",
         "window_unready": "Der Fensterstatus wird noch initialisiert; bitte kurz später erneut versuchen",
-        "unarchived": "Die zugehörige Ausführungsaufgabe muss erst archiviert werden, bevor temporäre Dateien bereinigt werden"
+        "unarchived": "Die zugehörige Ausführungsaufgabe muss erst archiviert werden, bevor temporäre Dateien bereinigt werden",
+        "team": "Die Aufgabe wird noch von einem aktiven Team verwaltet.",
+        "shared": "Die geteilte Aufgabe läuft noch.",
+        "remote": "Die Archivierung einer Remote-Aufgabe ist nicht bestätigt.",
+        "other_goal": "Die Aufgabe wird noch von einem anderen nicht archivierten Ziel genutzt.",
+        "follow_up": "In der Ausführung wurde Arbeit ergänzt; das Ziel muss fortgesetzt werden."
       },
       "temporaryFiles": "Temporäre Dateien",
       "temporaryFilesRecycled": "Temporäre Dateien entfernt",

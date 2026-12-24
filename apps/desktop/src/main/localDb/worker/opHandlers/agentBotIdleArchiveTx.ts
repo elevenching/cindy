@@ -45,9 +45,9 @@ export function archiveIdleAgentBotActivity(
     const laneOwner = lane && db.prepare(`SELECT 1 FROM bot_session_links WHERE session_id = ? AND bot_id = ?
       AND role = 'thread' AND route_key = ? AND archived_at IS NULL`).get(lane.id, botId, lane.route);
     if (lane && !laneOwner) return { archived: false, sessions: [] };
-    const matches = db.prepare(`SELECT child_session_id AS sessionId FROM bot_delegations
-      WHERE parent_session_id = ? AND requesting_bot_id = ? AND
-        json_extract(case when json_valid(context_refs_json) then context_refs_json end, '$.duplex.rootId') = ?`)
+    const matches = db.prepare(`SELECT ${executionIdSql} AS sessionId FROM bot_delegations b
+      WHERE b.parent_session_id = ? AND b.requesting_bot_id = ? AND
+        json_extract(case when json_valid(b.context_refs_json) then b.context_refs_json end, '$.duplex.rootId') = ?`)
       .all(parent, botId, rootId) as { sessionId: string | null }[];
     const related = matches.flatMap(row => row.sessionId ? [row.sessionId] : []);
     if (restoreAt !== undefined) {
@@ -183,34 +183,35 @@ export function archiveIdleAgentBotActivity(
       const owned = db.prepare(`SELECT 1 FROM bot_delegations b WHERE ${executionIdSql} = ? GROUP BY 1 HAVING count(*) = 1`);
       const close = db.prepare(`UPDATE sessions SET status = 'archived', archived_at = ?
         WHERE id = ? AND status = 'active' AND source = ? AND remote_host_id IS NULL AND agent_device_id IS NULL
-        AND side_chat_close_pending = 0 AND orca_role IS NULL
+        AND side_chat_close_pending = 0 AND orca_role IS NULL AND orca_remote_lead IS NULL
+        AND coalesce(active_turn_started_at, 0) <= coalesce(last_turn_ended_at, 0)
         AND NOT EXISTS (SELECT 1 FROM shared_task_events WHERE session_id = sessions.id AND kind = 'authority' AND terminal = 0)
         AND NOT EXISTS (SELECT 1 FROM orca_teams WHERE lead_session_id = sessions.id AND status = 'active')
         AND NOT EXISTS (SELECT 1 FROM schedules WHERE target_session_id = sessions.id AND status = 'active')
+        AND NOT EXISTS (SELECT 1 FROM session_goals WHERE session_id = sessions.id AND status != 'complete')
         AND NOT EXISTS (SELECT 1 FROM agent_input_queue_snapshots WHERE session_id = sessions.id AND payload != '[]')
+        AND NOT EXISTS (SELECT 1 FROM messages p WHERE p.session_id = sessions.id AND p.rewind_at IS NULL
+          AND p.role IN ('ask_user', 'plan_review') AND p.created_at >= coalesce(sessions.cleared_at, 0)
+          AND CASE WHEN json_valid(p.content) THEN json_extract(p.content, '$.status') = 'pending' ELSE 1 END)
         AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.status = 'active'
           AND json_extract(case when json_valid(child.created_by_session) then child.created_by_session end, '$.sessionId') = sessions.id)`);
       const closed: string[] = [];
-      const retainedSession = db.prepare("SELECT 1 FROM sessions WHERE id = ? AND (status = 'archived' OR remote_host_id IS NOT NULL OR agent_device_id IS NOT NULL)");
-      const retainedExecution = db.prepare(`SELECT 1 FROM sessions WHERE id = ?
-        AND (status = 'archived' OR remote_host_id IS NOT NULL OR agent_device_id IS NOT NULL OR source <> 'desktop'
-          OR EXISTS (SELECT 1 FROM shared_task_events WHERE session_id = sessions.id AND kind = 'authority' AND terminal = 0))`);
       const archivedSession = db.prepare("SELECT 1 FROM sessions WHERE id = ? AND status = 'archived'");
       for (const id of new Set(related)) {
         if (id === parent) continue;
-        if (protectedSet.has(id) || !ready.has(id)) {
-          if (protectedSet.has(id) || retainedExecution.get(id)) continue;
-          throw new Error('Agent Bot archive session is not ready.');
-        }
+        if (!archivedSession.get(id) && protectedSet.has(id)) throw new Error('Agent Bot protected execution blocks archive.');
+        if (!archivedSession.get(id) && !ready.has(id)) throw new Error('Agent Bot archive session is not ready.');
+        if (archivedSession.get(id)) continue;
         if (!owned.get(id)) throw new Error('Agent Bot archive session is no longer owned.');
         if (close.run(now, id, 'desktop').changes) closed.push(id);
         else if (!archivedSession.get(id)) throw new Error('Agent Bot archive session changed.');
       }
       if (lane) {
-        if (protectedSet.has(lane.id) || !ready.has(lane.id)) {
-          if (!protectedSet.has(lane.id) && !retainedSession.get(lane.id)) throw new Error('Agent Bot archive session is not ready.');
-        } else if (close.run(now, lane.id, 'bot').changes) closed.push(lane.id);
-        else if (!archivedSession.get(lane.id)) throw new Error('Agent Bot archive session changed.');
+        if (!archivedSession.get(lane.id)) {
+          if (protectedSet.has(lane.id) || !ready.has(lane.id)) throw new Error('Agent Bot archive session is not ready.');
+          if (close.run(now, lane.id, 'bot').changes) closed.push(lane.id);
+          else if (!archivedSession.get(lane.id)) throw new Error('Agent Bot archive session changed.');
+        }
       }
       return { archived: true, timestamp: now, sessions: closed };
     }

@@ -1,5 +1,5 @@
 import type {
-  AgentBotActivityLifecycle, AgentBotLifecycleTrigger,
+  AgentBotActivityLifecycle, AgentBotActivityLifecycleBlocker, AgentBotLifecycleTrigger,
 } from '../../shared/agentBotActivities.js';
 
 export class AgentBotLifecycleInterrupted extends Error {
@@ -9,7 +9,7 @@ export class AgentBotLifecycleInterrupted extends Error {
 }
 
 export class AgentBotLifecycleFailure extends Error {
-  constructor(readonly reason: string, message?: string) {
+  constructor(readonly reason: string, message?: string, readonly blockers?: AgentBotActivityLifecycleBlocker[]) {
     super(message ?? reason);
   }
 }
@@ -42,7 +42,9 @@ export interface AgentBotLifecyclePorts {
   load(context: AgentBotLifecycleContext): Promise<AgentBotLifecycleLoad>;
   persist(context: AgentBotLifecycleContext, record: AgentBotActivityLifecycle): Promise<boolean>;
   cleanupViaActivity(context: AgentBotLifecycleContext): Promise<'done' | 'partial' | 'failed' | 'skipped' | 'missing_verification'>;
-  archiveHost(context: AgentBotLifecycleContext): Promise<{ ok: boolean; reason?: string }>;
+  archiveHost(context: AgentBotLifecycleContext): Promise<{
+    ok: boolean; reason?: string; blockers?: AgentBotActivityLifecycleBlocker[];
+  }>;
   verifyArchived(context: AgentBotLifecycleContext): Promise<boolean>;
   publishReceipt(context: AgentBotLifecycleContext, record: AgentBotActivityLifecycle,
     kind: 'success' | 'failure', text: string): Promise<{ messageId?: string; publishedAt?: number }>;
@@ -66,12 +68,13 @@ const RESUMABLE = new Set(['pending', 'cleaning', 'archiving']);
 export function archiveLifecyclePrecondition(input: {
   intent: 'archive_only' | 'closeout';
   closeoutRevision?: string;
-  closeout?: { phase: string; goalStatus?: 'completed' | 'incomplete'; items: readonly { state: string }[] };
+  closeout?: { phase: string; goalStatus?: 'completed' | 'incomplete'; items: readonly { state: string; reason?: string }[] };
   projects: readonly { phase: string; finishedAt?: number | null }[];
 }): string | undefined {
   if (input.projects.length === 0 && !input.closeout) return;
   if (input.closeout?.phase !== 'completed' || input.closeout.goalStatus === 'incomplete'
-    || (input.closeout?.items ?? []).some(item => item.state === 'pending')) return 'closeout_required';
+    || (input.closeout?.items ?? []).some(item => item.state === 'pending'
+      || (item.state === 'retained' && item.reason === 'protected'))) return 'closeout_required';
   if (input.projects.some(project => project.phase !== 'completed')) return 'closeout_required';
 }
 
@@ -145,7 +148,7 @@ export function createAgentBotLifecycleCoordinator(ports: AgentBotLifecyclePorts
       if (cleanup !== 'done' && cleanup !== 'skipped') throw new AgentBotLifecycleFailure('closeout_required');
       await persist({ ...record, phase: 'archiving', updatedAt: ports.now() });
       const archived = await ports.archiveHost(context);
-      if (!archived.ok) throw new AgentBotLifecycleFailure(archived.reason ?? 'archiving', archived.reason);
+      if (!archived.ok) throw new AgentBotLifecycleFailure(archived.reason ?? 'archiving', archived.reason, archived.blockers);
       if (!await ports.verifyArchived(context)) throw new AgentBotLifecycleFailure('verify', 'Archive verification failed.');
       let text = await ports.receiptText(context, record);
       if (request.publishReceipt) {
@@ -162,7 +165,7 @@ export function createAgentBotLifecycleCoordinator(ports: AgentBotLifecyclePorts
           throw new AgentBotLifecycleFailure('receipt', error instanceof Error ? error.message : 'receipt');
         }
       }
-      await persist({ ...record, phase: 'archived', error: undefined, updatedAt: ports.now() });
+      await persist({ ...record, phase: 'archived', error: undefined, blockers: undefined, updatedAt: ports.now() });
       if (request.trigger === 'recovery' && record.sourceMessageId) {
         await ports.completeRequest?.(context, record).catch(() => undefined);
       }
@@ -173,11 +176,18 @@ export function createAgentBotLifecycleCoordinator(ports: AgentBotLifecyclePorts
       }
       const reason = error instanceof AgentBotLifecycleFailure ? error.reason
         : error instanceof Error && error.message ? error.message : 'failed';
-      const failed: AgentBotActivityLifecycle = { ...record, phase: 'failed', error: reason, updatedAt: ports.now() };
+      const blockers = error instanceof AgentBotLifecycleFailure ? error.blockers : undefined;
+      const failed: AgentBotActivityLifecycle = {
+        ...record, phase: 'failed', error: reason,
+        ...(blockers?.length ? { blockers } : { blockers: undefined }),
+        updatedAt: ports.now(),
+      };
       context = { ...base, record: failed };
       await ports.persist(context, failed).catch(() => false);
       const text = ports.failureText(context, failed, reason);
-      if (request.publishReceipt && record.trigger !== 'button') {
+      const sameFailure = existing?.phase === 'failed' && existing.error === reason
+        && JSON.stringify(existing.blockers ?? []) === JSON.stringify(blockers ?? []);
+      if (request.publishReceipt && record.trigger !== 'button' && !sameFailure) {
         await ports.publishReceipt(context, failed, 'failure', text).catch(() => undefined);
       }
       if (request.trigger === 'recovery' && failed.sourceMessageId) {

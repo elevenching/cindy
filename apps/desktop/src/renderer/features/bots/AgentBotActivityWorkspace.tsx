@@ -61,9 +61,12 @@ export function AgentBotCloseoutProgress({ item, working }: { item: AgentBotActi
   const lifecyclePending = item.archivedAt === undefined && lifecycle !== undefined
     && ['pending', 'cleaning', 'archiving'].includes(lifecycle.phase);
   const lifecycleFailed = item.archivedAt === undefined && lifecycle?.phase === 'failed';
+  const legacyProtected = receipt?.items.some(entry => entry.state === 'retained' && entry.reason === 'protected') ?? false;
   if (item.archivedAt !== undefined || (!inProgress && !lifecyclePending && !lifecycleFailed
-    && (!receipt || receipt.phase === 'completed'))) return null;
-  const issues = receipt?.items.filter(entry => entry.state === 'pending') ?? [];
+    && (!receipt || receipt.phase === 'completed' && !legacyProtected))) return null;
+  const issues = receipt?.items.filter(entry => entry.state === 'pending'
+    || (entry.state === 'retained' && entry.reason === 'protected')) ?? [];
+  const blockers = lifecycleFailed ? lifecycle?.blockers ?? [] : [];
   const status = lifecycleFailed ? 'lifecycleArchiveFailed'
     : lifecyclePending ? 'lifecyclePending'
     : inProgress ? 'closing' : receipt?.failure ? `closeoutFailure.${receipt.failure}`
@@ -71,7 +74,11 @@ export function AgentBotCloseoutProgress({ item, working }: { item: AgentBotActi
     : receipt?.phase === 'ready' ? 'closeoutFailure.publication' : 'closeoutPending';
   return <div role="status" className="px-2 py-1 text-12 text-[var(--text-secondary)]">
     {t(`bots.activity.${status}`)}
-    {issues.length > 0 && <ul className="mt-1">
+    {blockers.length > 0 ? <ul className="mt-1">
+      {blockers.map((entry, index) => <li className="break-words" key={(entry.sessionId ?? '') + index}>
+        {entry.title ?? entry.sessionId} · {t(`bots.activity.closeoutReason.${entry.code}`)}
+      </li>)}
+    </ul> : issues.length > 0 && <ul className="mt-1">
       {issues.map(entry => <li className="break-words" key={entry.sessionId + (entry.resource ?? '')}>
         {item.projects.find(task => task.sessionId === entry.sessionId)?.title || entry.title} · {t(`bots.activity.closeoutReason.${entry.reason ?? 'unverified'}`)}
       </li>)}

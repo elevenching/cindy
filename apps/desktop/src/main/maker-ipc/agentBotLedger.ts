@@ -280,10 +280,12 @@ export function patchAgentBotTarget(meta: ParallelBuddyMeta, rootId: string,
     && patch.afterDeliveryPending === undefined && Object.keys(patch).length === 1;
   const terminalReopen = target?.state === 'completed' && patch.state === 'failed'
     && Object.keys(patch).length === 1;
+  const reopenedForWork = (target?.state === 'completed' || target?.state === 'failed' || target?.state === 'interrupted')
+    && patch.state === 'running' && Object.keys(patch).length === 1;
   const wakeMarker = Object.hasOwn(patch, 'afterDeliveryWoken')
     && Object.keys(patch).every(key => key === 'afterDeliveryWoken' || key === 'state');
   if (!target || (retryFrom ? target.state !== retryFrom
-    : !deliveryQuestion && !clearCloseout && !terminalReopen && !wakeMarker
+    : !deliveryQuestion && !clearCloseout && !terminalReopen && !reopenedForWork && !wakeMarker
       && target.state !== 'accepted' && target.state !== 'running')) return;
   const applyPatch = <T extends { failureReason?: string }>(entry: T): T => {
     const next = { ...entry, ...patch };

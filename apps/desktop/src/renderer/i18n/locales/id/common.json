@@ -16703,7 +16703,12 @@
         "draft": "Tugas memiliki draf yang belum dikirim",
         "remote_viewed": "Tugas sedang dilihat di perangkat terhubung lainnya",
         "window_unready": "Status jendela masih diinisialisasi; coba lagi sebentar lagi",
-        "unarchived": "Arsipkan tugas eksekusi terlebih dahulu sebelum mendaur ulang berkas sementaranya"
+        "unarchived": "Arsipkan tugas eksekusi terlebih dahulu sebelum mendaur ulang berkas sementaranya",
+        "team": "Tugas masih dikelola oleh tim aktif.",
+        "shared": "Tugas bersama masih berjalan.",
+        "remote": "Pengarsipan tugas jarak jauh belum terkonfirmasi.",
+        "other_goal": "Tugas masih digunakan oleh tujuan lain yang belum diarsipkan.",
+        "follow_up": "Pengguna menambah pekerjaan di tugas; tujuan harus dilanjutkan."
       },
       "temporaryFiles": "Berkas sementara",
       "temporaryFilesRecycled": "Berkas sementara dibersihkan",

@@ -21,7 +21,9 @@ beforeAll(() => {
   sqlite.exec(`
     CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, agent_device_id TEXT,
       title TEXT, cleared_at INTEGER, list_preview TEXT, list_preview_role TEXT, created_by_session TEXT,
-      side_chat_close_pending INTEGER DEFAULT 0, orca_role TEXT, archived_at INTEGER, working_dir TEXT, worktree_path TEXT);
+      side_chat_close_pending INTEGER DEFAULT 0, orca_role TEXT, orca_remote_lead TEXT,
+      active_turn_started_at INTEGER, last_turn_ended_at INTEGER,
+      archived_at INTEGER, working_dir TEXT, worktree_path TEXT);
     CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, client_id TEXT, role TEXT,
       content TEXT, agent_meta TEXT, tool_use_id TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
     CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, canonical_session_id TEXT, status TEXT, current_version INTEGER DEFAULT 1);
@@ -31,6 +33,7 @@ beforeAll(() => {
     CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT, status TEXT, execution_device_id TEXT, created_at INTEGER);
     CREATE TABLE shared_task_events (session_id TEXT, kind TEXT, terminal INTEGER);
     CREATE TABLE schedules (target_session_id TEXT, status TEXT);
+    CREATE TABLE session_goals (session_id TEXT, status TEXT);
     CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT);
   `);
   const read = (migration: string) => readFileSync(new URL('../../../../drizzle/' + migration, import.meta.url), 'utf8');

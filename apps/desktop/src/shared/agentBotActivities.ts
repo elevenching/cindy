@@ -29,6 +29,13 @@ export interface AgentBotActivityTranscript {
 export type AgentBotLifecyclePhase = 'pending' | 'cleaning' | 'archiving' | 'failed' | 'archived';
 export type AgentBotLifecycleTrigger = 'main' | 'pinned' | 'activity' | 'button' | 'recovery';
 
+export interface AgentBotActivityLifecycleBlocker {
+  sessionId?: string;
+  title?: string;
+  code: string;
+  detail?: string;
+}
+
 export interface AgentBotActivityLifecycle {
   version: 1;
   rootId: string;
@@ -43,6 +50,7 @@ export interface AgentBotActivityLifecycle {
   updatedAt: number;
   attempts: number;
   error?: string;
+  blockers?: AgentBotActivityLifecycleBlocker[];
   receiptMessageId?: string;
   receiptPublishedAt?: number;
 }
@@ -81,7 +89,7 @@ export interface AgentBotActivityItem {
   failureReason?: string;
   closeout?: AgentBotActivityCloseout;
   closeoutInProgress?: boolean;
-  lifecycle?: Pick<AgentBotActivityLifecycle, 'phase' | 'goal' | 'requestId' | 'error'>;
+  lifecycle?: Pick<AgentBotActivityLifecycle, 'phase' | 'goal' | 'requestId' | 'error' | 'blockers'>;
   inputRevision?: string;
   sourceClientId?: string;
   queuedInputs?: number;
@@ -119,7 +127,12 @@ export type AgentBotCloseoutReason =
   | 'unverified'
   | 'runtime'
   | 'files'
-  | 'unmerged';
+  | 'unmerged'
+  | 'team'
+  | 'shared'
+  | 'remote'
+  | 'other_goal'
+  | 'follow_up';
 export interface AgentBotCloseoutItem {
   sessionId: string;
   title: string;
