@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
+import { goalObjective, goalOutcomePolicy } from '../agentBotGoalContext.js';
+import { canReviewIdleGoal } from '../agentBotIdleArchive.js';
 import { bindGoal } from '../agentBotGoalFollowUpCore.js';
 import { settleAgentBotExecutionTarget } from '../agentBotLedger.js';
 import type { DbClient } from '../../localDb/client/DbClient.js';
@@ -1037,7 +1039,11 @@ it('defaults real user assignments to verified reporting without implicit archiv
     retainAfterReport: true, afterDelivery: 'deliver', afterDeliveryPending: true, afterDeliveryPermission: 'ask',
   });
   expect(bindGoal({ ...work, afterDelivery: 'closeout' }, true, 'ask').afterDelivery).toBe('closeout');
-  expect(bindGoal({ ...work, keepOpen: true }, true, 'ask').afterDelivery).toBeUndefined();
+  const held = bindGoal({ ...work, keepOpen: true }, true, 'ask');
+  expect(held).toMatchObject({ afterDelivery: 'deliver', retainAfterReport: true, afterDeliveryPending: true });
+  expect(held.keepOpen).toBeUndefined();
+  expect(bindGoal({ ...work, keepOpen: true }, true, 'plan').afterDelivery).toBeUndefined();
+  expect(bindGoal({ ...work, keepOpen: true }, false, 'ask').afterDelivery).toBeUndefined();
   expect(bindGoal(work, false, 'ask').afterDelivery).toBeUndefined();
   expect(bindGoal(work, true, 'plan').afterDelivery).toBeUndefined();
   expect(bindGoal({ ...work, intent: 'cancel' }, true, 'ask').afterDelivery).toBeUndefined();
@@ -1161,8 +1167,34 @@ it('accepts deliver only for ordinary user work, independently of project owners
   expect(bindGoal({ ...work, directSession: { sessionId: 'exec' } }, true, 'ask').afterDelivery).toBe('deliver');
   expect(bindGoal(work, false, 'ask').afterDelivery).toBeUndefined();
   expect(bindGoal(work, true, 'plan').afterDelivery).toBeUndefined();
-  expect(bindGoal({ ...work, keepOpen: true }, true, 'ask').afterDelivery).toBeUndefined();
+  expect(bindGoal({ ...work, keepOpen: true, afterDelivery: 'closeout_and_archive' }, true, 'ask')).toMatchObject({
+    afterDelivery: 'deliver', retainAfterReport: true, afterDeliveryPermission: 'ask',
+  });
   expect(bindGoal({ ...work, collaborationMode: 'round_robin' }, true, 'ask').afterDelivery).toBeUndefined();
+});
+
+it('reviews held work through the same loop without granting closeout or future idle archive', async () => {
+  const text = '实施并验收，先别收尾归档';
+  const target = bindGoal({ rootId: ROOT, state: 'completed', directSession: { projectPath: null },
+    ...goalOutcomePolicy('keep_open') }, true, 'ask');
+  if (target.afterDelivery !== 'deliver') throw new Error('Expected a review');
+  const request = { id: SOURCE, text, constraints: [], target };
+  const objective = goalObjective({ source: SOURCE, requests: [request] });
+  expect(objective).toMatchObject({ request: text, disposition: 'report' });
+  insertGoal({ afterDelivery: target.afterDelivery, text });
+  await seedLoop(target.afterDelivery);
+  const review = vi.fn(async () => JSON.stringify({ action: 'deliver', summary: '核验完成', reply: '已验收，保留工作现场' }));
+  const closeout = vi.fn();
+  const deliver = vi.fn();
+  const { runtime } = runtimeFor({ facts: async () => baseFacts({ objective }), review, deliver, closeout });
+  await runtime.advance(ROOT);
+  expect(review).toHaveBeenCalledOnce();
+  expect(deliver).toHaveBeenCalledOnce();
+  expect(closeout).not.toHaveBeenCalled();
+  expect(canReviewIdleGoal({ rootId: ROOT, title: text, state: 'completed', updatedAt: 1000, sessionId: null,
+    projects: [], canSupplement: true, goalLoop: { rootId: ROOT, sourceInputId: SOURCE, requirement: 'deliver', state: 'satisfied',
+      phase: 'satisfied', attempts: 1, closeoutAttempts: 0, retryAttempts: 0, updatedAt: 1000 } }, 100_000_000,
+    { id: SOURCE, target: { ...target, afterDeliveryPending: undefined } })).toBe(false);
 });
 
 it('waits for idle, publishes a verified answer once, and accepts a new change request on the same goal', async () => {
