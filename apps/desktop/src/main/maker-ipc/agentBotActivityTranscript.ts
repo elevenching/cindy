@@ -139,7 +139,7 @@ function projectActivityTranscriptRow<T extends { role: string; content: string;
 export async function readAgentBotActivityTranscript(
   db: DbClient['drizzle'],
   input: { sessionId: string; rootId: string; clearedAt: number | null; before?: AgentBotActivityMessageCursor;
-    executionResult?: AgentBotActivityItem['executionResult']; executionUpdated?: boolean },
+    executionResult?: AgentBotActivityItem['executionResult']; executionUpdated?: boolean; currentInput?: string },
   legacyProjectIds: readonly string[],
 ) {
   const { sessionId, rootId, clearedAt, before } = input;
@@ -194,6 +194,10 @@ export async function readAgentBotActivityTranscript(
         input.executionUpdated ? execution?.publicationId ? and(eq(messages.clientId, execution.publicationId),
           eq(publicationRoot, rootId), eq(publicationKind, 'progress'),
           sql`json_extract(${publicationInputs}, '$[0]') = ${execution.anchor}`) : sql`false`
+        : input.currentInput ? and(eq(publicationRoot, rootId), or(eq(publicationKind, 'closeout'),
+          and(sql`exists (select 1 from json_each(${publicationInputs}) as result_input where result_input.value = ${input.currentInput})`,
+            or(eq(publicationKind, 'delivery'), and(eq(publicationKind, 'attention'),
+              sql`${messages.clientId} like 'agent-bot-goal-loop:%:rejected:execution_failed'`)))))
         : or(inArray(publicationKind, ['delivery', 'closeout']), and(isNull(publicationKind),
           or(eq(publicationRoot, rootId), sql`${messages.clientId} like 'buddy-activity:result:%'`)))))
       .orderBy(desc(messages.createdAt), desc(rowid)).limit(1),

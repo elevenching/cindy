@@ -146,7 +146,7 @@ export interface AgentBotGoalLoopPorts {
   owner: AgentBotGoalLoopOwner;
   sessionId: string;
   now?: () => number;
-  messages?: { verification: string; limit: string; retryFailed: string };
+  messages?: { verification: string; limit: string; retryFailed: string; changed?: string; failed?: string };
   facts(input: { rootId: string; loop: AgentBotGoalLoop }): Promise<AgentBotGoalLoopFacts>;
   review(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; signal: AbortSignal }): Promise<string>;
   deliver(input: { loop: AgentBotGoalLoop; facts: AgentBotGoalLoopFacts; reply: string; signal: AbortSignal }): Promise<void>;
@@ -507,12 +507,6 @@ function canResumeCloseout(loop: AgentBotGoalLoop, facts: AgentBotGoalLoopFacts)
   return authorizeAgentBotGoalLoopDecision(loop, { action: decision, summary: '' }, facts).ok;
 }
 
-function failureSummary(facts: AgentBotGoalLoopFacts, fallback?: string) {
-  if (fallback?.trim()) return fallback.trim().slice(0, 300);
-  const blockers = facts.closeoutBlockers.map(blocker => blocker.code).join(', ');
-  return blockers || 'Goal automation needs attention.';
-}
-
 export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
   const { owner, sessionId } = ports;
   const now = ports.now ?? (() => Date.now());
@@ -578,7 +572,7 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     const blockingReal = real.filter(blocker => !deliveredExecution || !isTransientCloseoutBlocker(blocker));
     const attempts = loop.progress.closeoutAttempts + 1;
     const retryable = blockingReal.length === 0 && attempts < MAX_AGENT_BOT_GOAL_LOOP_CLOSEOUT_ATTEMPTS;
-    const summary = failureSummary(facts, outcome.summary);
+    const summary = outcome.summary?.trim() || ports.messages?.retryFailed || 'Closeout paused. Check the task and retry.';
     const event: AgentBotGoalLoopEvent = {
       key: `closeout_result:${decisionKey}:${attempts}`, kind: 'closeout_result', at, outcome: retryable ? 'retryable' : 'blocked',
       summary, blockers, decision: loop.progress.decision,
@@ -796,7 +790,9 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
       return;
     }
     const terminal = [...loop.events].reverse().find(event => ['delivery', 'failed', 'interrupted', 'missing_receipt', 'delivery_visibility_pending'].includes(event.kind));
-    const summary = `Goal automation needs attention: ${lastError}`.slice(0, 300);
+    const summary = lastError === 'Buddy activity delivery is no longer current.'
+      ? ports.messages?.changed ?? 'The goal changed. Check the latest result before continuing.'
+      : ports.messages?.failed ?? 'Could not verify the result. Please retry.';
     const shouldNotify = (loop.progress.failureCount ?? 0) < MAX_AGENT_BOT_GOAL_LOOP_DECISION_FAILURES;
     const escalated = await save({ ...loop, state: 'waiting_user', updatedAt: at,
       progress: { ...loop.progress, phase: 'waiting_user', failureCount: failures, lastError, summary,
@@ -891,8 +887,12 @@ export async function reconcileWaitingGoalReceipts(owner: AgentBotGoalLoopOwner,
   recover(eligible: (parent: string, root: string, inputs: readonly string[], child: string) => boolean): Promise<void>;
   schedule(parent: string, root: string): void;
 }) {
+  const needsReceipt = (loop: AgentBotGoalLoop) => loop.state === 'waiting_delivery'
+    || (loop.state === 'waiting_user' && loop.progress.decision !== 'wait_user'
+      && Boolean(loop.progress.blockers?.length)
+      && loop.progress.blockers?.every(entry => entry.code === 'execution_failed' || entry.code === 'missing_receipt'));
   const waiting = (await listOpenAgentBotGoalLoops(owner.db)).filter(({ loop, sessionId }) =>
-    loop.state === 'waiting_delivery' && ports.now - loop.updatedAt >= GOAL_RECEIPT_CHECK_MS && !ports.busy(sessionId));
+    needsReceipt(loop) && ports.now - loop.updatedAt >= GOAL_RECEIPT_CHECK_MS && !ports.busy(sessionId));
   owner.assertCurrent();
   if (!waiting.length) return;
   const sources = new Map(waiting.map(({ sessionId, rootId, loop }) =>
@@ -904,7 +904,7 @@ export async function reconcileWaitingGoalReceipts(owner: AgentBotGoalLoopOwner,
   for (const { sessionId, rootId, loop } of waiting) {
     const latest = await readAgentBotGoalLoop(owner, sessionId, rootId);
     owner.assertCurrent();
-    if (latest?.state === 'waiting_delivery' && latest.sourceInputId === loop.sourceInputId && !ports.busy(sessionId)) {
+    if (latest && needsReceipt(latest) && latest.sourceInputId === loop.sourceInputId && !ports.busy(sessionId)) {
       ports.schedule(sessionId, rootId);
     }
   }

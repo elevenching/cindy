@@ -16676,6 +16676,7 @@
       "archiveEmpty": "No archived activities",
       "archiveBusy": "This activity is running, queued, or waiting for input.",
       "archiveConfirmed": "Checking the goal and verification results. Once complete, resources will be cleaned up and the goal archived.",
+      "superseded": "Completed in a later session. Original record kept.",
       "goalNeedsVerification": "The goal is incomplete or lacks verification results. Continue working on it?",
       "goalReviewLimit": "The goal is still incomplete after three reviews. Continue?",
       "archiveChanged": "The activity changed. Check its current state and try again.",

@@ -303,6 +303,9 @@ export function buildGoalDeliverySteps(item: AgentBotActivityItem): GoalDelivery
   const allTasksEnded = item.projects.length > 0 && item.projects.every(project => project.phase === 'completed');
   const closeoutCompleted = item.closeout?.phase === 'completed' && item.closeout.goalStatus !== 'incomplete';
   if (kind === 'blocked') {
+    const pending = item.closeout?.items.filter(entry => entry.state === 'pending') ?? [];
+    const cleanupOnly = allTasksEnded && item.closeout?.goalStatus === 'completed' && pending.length > 0
+      && pending.every(entry => entry.reason && ['recycle', 'runtime', 'unarchived'].includes(entry.reason));
     return [
       {
         id: 'verified',
@@ -312,12 +315,12 @@ export function buildGoalDeliverySteps(item: AgentBotActivityItem): GoalDelivery
       {
         id: 'delivery',
         labelKey: 'bots.activity.deliverySteps.projectDelivery',
-        state: item.lifecycle?.phase === 'failed' ? item.state === 'completed' || closeoutCompleted ? 'done' : 'pending' : 'failed',
+        state: cleanupOnly ? 'done' : item.lifecycle?.phase === 'failed' ? item.state === 'completed' || closeoutCompleted ? 'done' : 'pending' : 'failed',
       },
       {
         id: 'archived',
         labelKey: 'bots.activity.deliverySteps.verifyAndArchive',
-        state: item.lifecycle?.phase === 'failed' ? 'failed' : 'pending',
+        state: cleanupOnly || item.lifecycle?.phase === 'failed' ? 'failed' : 'pending',
       },
     ];
   }

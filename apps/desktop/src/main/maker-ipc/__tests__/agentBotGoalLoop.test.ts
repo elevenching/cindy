@@ -701,12 +701,12 @@ it('escalates repeated decision failures to the user once and resumes on a later
     state: 'waiting_user',
     progress: { phase: 'waiting_user', failureCount: MAX_AGENT_BOT_GOAL_LOOP_DECISION_FAILURES,
       lastError: 'review unavailable', blockers: [{ code: 'decision_failed' }],
-      summary: expect.stringContaining('review unavailable') },
+      summary: expect.stringContaining('Could not verify') },
   });
   expect(review).toHaveBeenCalledTimes(MAX_AGENT_BOT_GOAL_LOOP_DECISION_FAILURES);
   expect(runtime.publish).toHaveBeenCalledTimes(1);
   expect(runtime.publish).toHaveBeenCalledWith(expect.objectContaining({
-    text: expect.stringContaining('review unavailable'),
+    text: expect.stringContaining('Could not verify'),
   }));
   await runtime.runtime.advance(ROOT);
   expect(review).toHaveBeenCalledTimes(MAX_AGENT_BOT_GOAL_LOOP_DECISION_FAILURES);
@@ -1230,4 +1230,16 @@ it.each(['current', 'cancelled', 'replaced', 'waiting_user'] as const)('rechecks
   await reconcileWaitingGoalReceipts(owner(), ports);
   expect(recover).toHaveBeenCalledOnce();
   expect(schedule).toHaveBeenCalledTimes(change === 'current' ? 1 : 0);
+});
+
+it.each(['deliver', 'wait_user'] as const)('reconciles interrupted work without overriding an explicit wait (%s)', async decision => {
+  insertGoal({ afterDelivery: 'deliver' });
+  const seed = await seedLoop('deliver');
+  await writeAgentBotGoalLoop(owner(), 'lead', ROOT, { ...seed, state: 'waiting_user',
+    progress: { ...seed.progress, decision, phase: 'waiting_user', blockers: [{ code: 'execution_failed' }] } });
+  const schedule = vi.fn();
+  const recover = vi.fn(async () => {});
+  await reconcileWaitingGoalReceipts(owner(), { schedule, recover, now: seed.updatedAt + GOAL_RECEIPT_CHECK_MS, busy: () => false });
+  expect(schedule).toHaveBeenCalledTimes(decision === 'deliver' ? 1 : 0);
+  expect(recover).toHaveBeenCalledTimes(decision === 'deliver' ? 1 : 0);
 });

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { agentBotAssignmentCoverage, goalReceiptProjects, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction } from '../agentBotDecision.js';
+import { supersededGoalReports, agentBotAssignmentCoverage, goalReceiptProjects, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction } from '../agentBotDecision.js';
 import { createAgentBotTurnProposalBuffer } from '../agentBotMainChatTools.js';
 
 const candidates = [{ id: 'A', executionIds: ['one', 'two'] }, { id: 'B', archived: true }];
@@ -148,4 +148,20 @@ it('scopes stale exceptions to their original request without accepting a missin
     { inputIds: ['old'], view: { phase: 'working' } }]) {
     expect(agentBotDeliveryReady('new', goalReceiptProjects([related, current], 'new', ordered))).toBe(false);
   }
+});
+
+it('retires only finished historical errors with independent current evidence and keeps the original record', () => {
+  const old = { inputIds: ['first'], view: { phase: 'failed' }, terminalAt: 42,
+    delivery: { clientId: 'failure', uncertain: true } };
+  const current = { inputIds: ['second'], view: { phase: 'completed' }, terminalAt: 70,
+    delivery: { clientId: 'delivered', uncertain: false }, conclusion: 'implemented', evidence: 'tests' };
+  const order = ['first', 'second'];
+  expect([...supersededGoalReports([old, current], 'second', order)]).toEqual([old]);
+  expect(old.view.phase).toBe('failed');
+  for (const blocked of [{ ...old, held: true }, { ...old, closeoutContinuation: {} },
+    { ...old, inputIds: order }, { ...old, terminalAt: undefined }, { ...old, view: { phase: 'working' } }]) {
+    expect(supersededGoalReports([blocked, current], 'second', order).size).toBe(0);
+  }
+  expect(supersededGoalReports([old, { ...current, evidence: '' }], 'second', order).size).toBe(0);
+  expect(supersededGoalReports([old, current, { ...old, inputIds: ['second'] }], 'second', order).size).toBe(0);
 });

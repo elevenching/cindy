@@ -5304,3 +5304,21 @@ it('reconciles a missing terminal only for its current assignment and does not r
   await reconcile('A');
   expect(review).toHaveBeenCalledOnce();
 });
+
+it('shows the current public conclusion after a historical failure without leaking private reports or later errors', async () => {
+  const save = sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+    VALUES (?,'lead',?,?,?,?,?)`);
+  const common = { surface: 'agent-duplex', state: 'completed', rootId: 'A' };
+  for (const id of ['A', 'B']) save.run(id, id, 'user', id, JSON.stringify({ buddyParallel: common }), id === 'A' ? 1 : 2);
+  const post = (id: string, source: string, kind: string, at: number, privateReply = false) =>
+    save.run(id, id, 'assistant', id, JSON.stringify({ turnCompleted: true, botPrivateReply: privateReply,
+      buddyParallel: { ...common, inputIds: [source], messageKind: kind } }), at);
+  post('agent-bot-goal-loop:A:failed:key:1:rejected:execution_failed', 'B', 'attention', 3);
+  post('old-error', 'A', 'delivery', 4);
+  post('technical-error', 'B', 'attention', 5);
+  post('private', 'B', 'delivery', 6, true);
+  const read = () => readAgentBotActivityTranscript(db, { sessionId: 'lead', rootId: 'A', clearedAt: null, currentInput: 'B' }, []);
+  expect((await read()).latestResult?.clientId).toContain('rejected:execution_failed');
+  post('accepted', 'B', 'delivery', 7);
+  expect((await read()).latestResult?.clientId).toBe('accepted');
+});

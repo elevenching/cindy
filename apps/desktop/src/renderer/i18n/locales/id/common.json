@@ -16656,6 +16656,7 @@
       "archiveEmpty": "Tidak ada aktivitas yang diarsipkan",
       "archiveBusy": "Aktivitas ini sedang berjalan, dalam antrean, atau menunggu masukan.",
       "archiveConfirmed": "Memeriksa tujuan dan hasil verifikasi. Setelah selesai, sumber daya akan dilepas dan tujuan diarsipkan.",
+      "superseded": "Diselesaikan oleh tugas berikutnya. Catatan asli disimpan.",
       "goalNeedsVerification": "Tujuan belum tercapai atau hasil verifikasi belum tersedia. Lanjutkan?",
       "goalReviewLimit": "Tujuan belum tercapai setelah tiga kali peninjauan. Lanjutkan?",
       "archiveChanged": "Aktivitas telah berubah. Periksa status terbarunya lalu coba lagi.",

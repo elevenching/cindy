@@ -16595,6 +16595,7 @@
       "archiveEmpty": "目前沒有封存的目標",
       "archiveBusy": "目標正在執行、排隊或等待處理，暫時無法封存。",
       "archiveConfirmed": "正在核對目標與驗證結果。確認完成後會清理資源並封存。",
+      "superseded": "已由後續任務完成，原紀錄保留",
       "goalNeedsVerification": "目標尚未完成或缺少驗證結果。是否繼續推進？",
       "goalReviewLimit": "已核對三輪，目標仍有缺口。是否繼續？",
       "archiveChanged": "目標已更新，請查看最新狀態後再試。",

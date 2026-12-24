@@ -215,6 +215,7 @@ export interface CloseoutWorktreeInspection {
   sourceBranch: string;
   dirtyCount?: number;
   dirtySample?: string[];
+  onlyUntracked?: boolean;
 }
 
 async function isPathMissing(path: string): Promise<boolean> {
@@ -324,6 +325,7 @@ export async function inspectCloseoutWorktree(
         ...base,
         status: 'dirty_files',
         keepReason: 'files',
+        onlyUntracked: dirtyLines.every(line => line.startsWith('?? ')),
         dirtyCount: dirtyLines.length,
         dirtySample: dirtyLines.slice(0, 5),
       };

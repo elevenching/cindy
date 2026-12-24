@@ -16595,6 +16595,7 @@
       "archiveEmpty": "暂无归档目标",
       "archiveBusy": "目标正在运行、排队或等待处理，暂不能归档。",
       "archiveConfirmed": "正在核对目标和验证结果。确认完成后将清理资源并归档。",
+      "superseded": "已由后续任务完成，原记录保留",
       "goalNeedsVerification": "目标尚未完成或缺少验证结果。是否继续推进？",
       "goalReviewLimit": "已核对三轮，目标仍有缺口。是否继续？",
       "archiveChanged": "目标已更新，查看最新状态后再试。",
@@ -16607,7 +16608,7 @@
       "closeoutFailed": "未能完成目标收尾",
       "closeoutFailure": {
         "runtime": "尚未确认运行实例退出，可继续收尾重试。",
-        "inspection": "未能核对目标资源，请继续收尾重试。",
+        "inspection": "暂时无法核实任务结果，已保留工作现场。请稍后重试。",
         "publication": "未能将收尾结果写入原目标，请重试。",
         "archiving": "收尾结果已送达，但目标归档失败，请重试。",
         "changed": "目标或关联任务已变更，核对最新状态后继续。",
@@ -16631,9 +16632,9 @@
       "closeoutReason": {
         "unmerged": "工作分支尚未合并，已保留 worktree 和分支",
         "runtime": "尚未确认运行实例退出，可继续收尾重试。",
-        "delivery": "交付结果或证据无法访问",
+        "delivery": "未能核对这项任务的结果，请打开任务查看交付记录",
         "busy": "执行任务或资源仍在使用",
-        "recycle": "Worktree 回收尚未确认",
+        "recycle": "任务工作目录仍保留，其他检查通过后会继续清理",
         "protected": "受保护的任务或资源",
         "unverified": "归属或交付状态未核实",
         "files": "有需要保留的文件或改动",

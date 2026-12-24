@@ -27,7 +27,7 @@ it('preserves a deliverable, local changes, and unintegrated commits, and verifi
     expect((await inspectCloseoutWorktree(meta, [join(path, 'report')])).status).toBe('deliverable_inside');
     expect(await keepCloseoutWorktree(meta, [join(path, 'report')])).toBe('files');
     await writeFile(join(path, 'changes'), 'owned user content');
-    expect(await inspectCloseoutWorktree(meta, [])).toMatchObject({ status: 'dirty_files', keepReason: 'files' });
+    expect(await inspectCloseoutWorktree(meta, [])).toMatchObject({ status: 'dirty_files', keepReason: 'files', onlyUntracked: true });
     expect(await keepCloseoutWorktree(meta, [])).toBe('files');
     await gitExec(['add', 'changes'], path);
     await commit('-m', 'unintegrated');
@@ -75,7 +75,7 @@ it('ignores gitignored worktree contents while still blocking real local changes
     });
     await writeFile(join(path, 'untracked.txt'), 'untracked');
     expect(await inspectCloseoutWorktree(meta, [])).toMatchObject({
-      status: 'dirty_files', keepReason: 'files', dirtyCount: 2, dirtySample: [' M tracked.txt', '?? untracked.txt'],
+      status: 'dirty_files', keepReason: 'files', onlyUntracked: false, dirtyCount: 2, dirtySample: [' M tracked.txt', '?? untracked.txt'],
     });
     await git('add', 'tracked.txt', 'untracked.txt');
     await git('commit', '-m', 'unintegrated');

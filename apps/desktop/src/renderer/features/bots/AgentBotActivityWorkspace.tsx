@@ -73,7 +73,7 @@ export function AgentBotCloseoutProgress({ item, working }: { item: AgentBotActi
     {t(`bots.activity.${status}`)}
     {issues.length > 0 && <ul className="mt-1">
       {issues.map(entry => <li className="break-words" key={entry.sessionId + (entry.resource ?? '')}>
-        {entry.title} · {t(`bots.activity.closeoutReason.${entry.reason ?? 'unverified'}`)}
+        {item.projects.find(task => task.sessionId === entry.sessionId)?.title || entry.title} · {t(`bots.activity.closeoutReason.${entry.reason ?? 'unverified'}`)}
       </li>)}
     </ul>}
   </div>;

@@ -16595,6 +16595,7 @@
       "archiveEmpty": "未有藏事",
       "archiveBusy": "此事方行、候办或待处，未可藏。",
       "archiveConfirmed": "方核其事，既验则清理归档。",
+      "superseded": "后务已成，旧录仍存",
       "goalNeedsVerification": "事未竟或未验，续之乎？",
       "goalReviewLimit": "三验未竟，续之乎？",
       "archiveChanged": "此事已变，察其近况而后试。",

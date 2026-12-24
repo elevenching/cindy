@@ -1,3 +1,4 @@
+import { t } from '../i18n.desktop.js';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/sqlite-core';
 import { agentBotActivityRouteKey, parseAgentBotActivityRouteKey } from '../../shared/botDmThread.js';
@@ -236,7 +237,7 @@ export function writeAgentBotActivityCloseout(
     final?.beforeWrite, final && closeoutGuard(sessionId, rootId, final));
 }
 
-type InboxProjects = readonly { rootId: string; view: BuddyActivityView; startedAt?: number; updatedAt?: number }[];
+type InboxProjects = readonly { rootId: string; superseded?: boolean; view: BuddyActivityView; startedAt?: number; updatedAt?: number }[];
 
 function activityInboxRootScope(
   query: Pick<AgentBotActivityQuery, 'sessionId' | 'rootId' | 'rootIds' | 'archived'>,
@@ -425,8 +426,13 @@ export async function readAgentBotActivityInbox(
   return rows.map(row => {
     const source = sources.get(row.root);
     const lane = lanes.get(row.root);
+    const original = projects.get(row.root) ?? [];
+    const historical = new Set(original.filter(project => project.superseded
+      && !original.some(other => other.view.sessionId === project.view.sessionId && !other.superseded))
+      .map(project => project.view.sessionId));
     const execution = (sessionId: string | null) => {
       const fact = sessionId && facts.get(sessionId);
+      if (fact && historical.has(sessionId) && !['queued', 'working', 'waiting'].includes(fact.task.phase)) return;
       return fact && fact.task.rootId === row.root && row.archivedAt === null ? fact : undefined;
     };
     const executionTimes: NonNullable<AgentBotActivityItem['executionTimes']> = {};
@@ -434,6 +440,8 @@ export async function readAgentBotActivityInbox(
       const title = project.sessionId ? executionTitles.get(project.sessionId) : undefined;
       const note = project.sessionId && notes.get(project.sessionId);
       const latest = note && note.root === row.root && note.noteAt >= (updatedAt ?? row.updatedAt) ? note : undefined;
+      if (historical.has(project.sessionId) && !execution(project.sessionId)) return { ...project, phase: 'completed' as const,
+        ...(title && { title }), progress: t('bots.activity.superseded') };
       const task = execution(project.sessionId)?.task;
       if (query.transcript && startedAt !== undefined && updatedAt !== undefined) {
         executionTimes[project.id] = { startedAt, updatedAt: task?.at || latest?.noteAt || updatedAt,
@@ -444,8 +452,8 @@ export async function readAgentBotActivityInbox(
     });
     const judgments = related.flatMap(project => execution(project.sessionId)?.goal ?? [])
       .sort((left, right) => right.position - left.position);
-    const original = projects.get(row.root) ?? [];
-    const phases = original.map(({ view }) => execution(view.sessionId)?.goal?.state ?? view.phase);
+    const phases = original.map(({ view, superseded }) => execution(view.sessionId)?.goal?.state
+      ?? (superseded ? execution(view.sessionId)?.task.phase ?? 'completed' : view.phase));
     const reviewing = phases.includes('reviewing');
     const followUp = row.archivedAt === null ? tracking.get(row.root) : undefined;
     const closeout = source?.closeout
@@ -457,10 +465,13 @@ export async function readAgentBotActivityInbox(
       requirement: parsedGoalLoop.requirement, state: parsedGoalLoop.state, phase: parsedGoalLoop.progress.phase,
       attempts: parsedGoalLoop.progress.attempts, closeoutAttempts: parsedGoalLoop.progress.closeoutAttempts,
       retryAttempts: parsedGoalLoop.progress.retryAttempts, updatedAt: parsedGoalLoop.updatedAt,
-      ...(parsedGoalLoop.progress.summary && { summary: parsedGoalLoop.progress.summary }),
-      ...(parsedGoalLoop.progress.lastError && { lastError: parsedGoalLoop.progress.lastError }) } : undefined;
+      ...(parsedGoalLoop.progress.summary && { summary: parsedGoalLoop.progress.blockers?.some(entry => entry.code === 'decision_failed')
+        ? t('bots.activity.closeoutFailure.changed') : parsedGoalLoop.progress.summary }),
+      ...(parsedGoalLoop.progress.lastError && { lastError: t('bots.activity.closeoutFailure.inspection') }) } : undefined;
     const closeoutCompleted = closeout?.phase === 'completed' && closeout.goalStatus !== 'incomplete';
     const lifecycleFailed = lifecycle?.phase === 'failed';
+    const supersededFailure = historical.size > 0 && phases.every(phase => phase === 'completed')
+      && Boolean(closeout) && closeout?.goalStatus !== 'incomplete';
     const state: AgentBotActivityItem['state'] =
       followUp?.state === 'paused' || followUp?.state === 'unconfirmed' || phases.includes('waiting') || (lane && pending(lane.id)) ? 'waiting'
         : (reviewing ? row.pendingDispatch : row.running) || (lane && activityRunning(lane.id)) || phases.some(phase =>
@@ -469,7 +480,7 @@ export async function readAgentBotActivityInbox(
         : followUp?.state === 'waiting' ? 'reviewing'
         : lifecycleFailed || judgments.length && phases.includes('failed') && !closeoutCompleted ? 'failed'
         : reviewing ? 'reviewing'
-        : judgments.length ? 'completed'
+        : judgments.length || supersededFailure ? 'completed'
         : row.paused > row.settled && row.paused >= row.failed ? 'waiting'
         : (row.failed > row.settled || phases.includes('failed')) && !closeoutCompleted ? 'failed' : 'completed';
     const fallback = source?.goal

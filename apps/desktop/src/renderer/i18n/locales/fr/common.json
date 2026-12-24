@@ -16826,6 +16826,7 @@
       "archiveEmpty": "Aucune activité archivée",
       "archiveBusy": "Cette activité est en cours, en file d’attente ou attend une réponse.",
       "archiveConfirmed": "Vérification de l’objectif et des résultats en cours. Une fois l’objectif atteint, les ressources seront libérées et l’objectif archivé.",
+      "superseded": "Une tâche ultérieure a pris le relais. Historique conservé.",
       "goalNeedsVerification": "L’objectif reste à atteindre ou il manque des résultats de vérification. Continuer ?",
       "goalReviewLimit": "L’objectif reste à atteindre après trois vérifications. Continuer ?",
       "archiveChanged": "L’activité a changé. Vérifiez son état actuel, puis réessayez.",

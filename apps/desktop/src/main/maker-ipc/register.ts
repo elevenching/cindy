@@ -197,7 +197,7 @@ import { cleanupSessionRuntimeForTerminalStatus } from '../localDb/sessionRuntim
 import { countAgentBotActivityArchived, readAgentBotArchiveTime, readAgentBotCloseoutReceipt, readAgentBotActivityInbox, readAgentBotLifecycle, readAgentBotLifecycles, writeAgentBotActivityCloseout, writeAgentBotActivityLifecycle } from './agentBotActivityInbox.js';
 import { archiveLifecyclePrecondition, createAgentBotLifecycleCoordinator, AgentBotLifecycleInterrupted, type AgentBotLifecyclePorts, type AgentBotLifecycleRequest, type AgentBotLifecycleResult } from './agentBotLifecycle.js';
 import { isAgentBotActivityInputId, MAX_AGENT_BOT_ACTIVITY_QUERY_ROOTS, type AgentBotActivityArchiveResult, type AgentBotActivityCloseout, type AgentBotActivityItem, type AgentBotActivityLifecycle, type AgentBotActivityQuery, type AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
-import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, cleanupCloseoutWorktree, deliverAndReleaseIdleRuntimes, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, shouldPublishCloseoutResult, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, isCloseoutWorktreeDirectoryMissing, isProtectedCloseoutRetention, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle, removeMergedCloseoutBranch, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
+import { AgentBotCloseoutBlocked, buildAgentBotCloseoutContinuationPrompt, classifyCloseoutExecutionResult, cleanupCloseoutWorktree, deliverAndReleaseIdleRuntimes, detectProjectCloseoutSkill, formatDeliveredCloseoutNotice, shouldPublishCloseoutResult, hasExternalCloseoutSend, inspectCloseoutMainWorkspace, inspectCloseoutWorktree, inspectCloseoutWorktreeBranch, isCloseoutWorktreeDirectoryMissing, isProtectedCloseoutRetention, keepCloseoutWorktree, mergeAgentBotCloseoutText, pruneCloseoutWorktreeRegistration, reconcileAgentBotCloseoutTemporaries, reconcileCloseoutItemsAfterArchive, releaseAgentBotActivityRuntime, releaseCloseoutRuntimeWhenIdle, removeMergedCloseoutBranch, verifyCloseoutRecycle } from './agentBotActivityCloseout.js';
 import { canRetryWindowBlockedCloseout, closeoutInventoryBlockers, closeoutProjectsForRoot, createAgentBotCloseoutRuntime, isCloseoutCommand, readCloseoutResumeReceipt, recoverStagedActivityCloseout, type CloseoutExecution, type CloseoutInventory } from './agentBotCloseoutRuntime.js';
 import { hasAgentBotTemporary, hasAgentBotTemporaryContents, inspectAgentBotTemporary, recycleAgentBotTemporary, withAgentBotTemporaryAssignment, type AgentBotTemporaryScope } from './agentBotActivityTemporary.js';
 import { listRecycleRecordsWithHistory, worktreeGeneration } from '../worktree/recycleJournal.js';
@@ -18713,18 +18713,25 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const activitySelections = new Map<string, ActivityTurnSelection>();
   type CloseoutProject = Awaited<ReturnType<typeof buddyActivities.listDuplexProjects>>[number];
   const closeoutProjectVersions = (projects: CloseoutProject[]) => JSON.stringify(projects.map(project =>
-    [project.activityId, project.sessionId, project.view.revision, project.view.phase, project.delivery?.clientId]).sort());
+    [project.activityId, project.sessionId, project.view.revision, project.view.phase, project.delivery?.clientId, project.superseded]).sort());
   const loadActivityCloseout = async (owner: BuddyOwner, sessionId: string, rootId: string,
     original: Awaited<ReturnType<typeof readLocalBuddy>>) => {
-    const listProjects = () => buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true });
+    const listProjects = async () => {
+      const rows = await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { rootId, exhaustive: true });
+      return rows.map(project => project.superseded && project.delivery ? {
+        ...project, view: { ...project.view, phase: 'completed' as const, progress: t('bots.activity.superseded') },
+        delivery: { ...project.delivery, finishedAt: project.terminalAt },
+      } : project);
+    };
     const projects = await listProjects();
     const [item] = await readAgentBotActivityInbox(owner.db, { sessionId, rootId },
       { botId: original.botId, clearedAt: original.session.clearedAt }, projects, owner.pending);
     owner.assertCurrent();
     const source = item?.goalLoop?.sourceInputId;
-    const reports = source && projects.some(p => p.view.phase === 'failed' || p.directResult?.failed || p.delivery?.uncertain)
-      ? goalReceiptProjects(projects, source, (await visibleDuplexGoals(owner, sessionId, rootId)).map(goal => goal.id))
-      : projects;
+    const eligible = projects.filter(project => !project.superseded);
+    const reports = source && eligible.some(p => p.view.phase === 'failed' || p.directResult?.failed || p.delivery?.uncertain)
+      ? goalReceiptProjects(eligible, source, (await visibleDuplexGoals(owner, sessionId, rootId)).map(goal => goal.id))
+      : eligible;
     return { item, projects, listProjects, reports };
   };
 
@@ -18911,7 +18918,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
     const archivePorts = buddyArchivePorts(owner, 'closeout');
     const inspect = async (id: string, projects: CloseoutProject[]) => {
-      const entry = { sessionId: id, title: projects.at(-1)!.view.title };
+      const entry = { sessionId: id, title: load.item?.projects.find(task => task.sessionId === id)?.title ?? projects.at(-1)!.view.title };
       const row = await executionRow(id);
       const protectedExecution = !row || row.source !== 'desktop' || Boolean(row.remote || row.device)
         || isSessionSharedTaskActive(id) || (row.status !== 'active' && row.status !== 'archived');
@@ -18968,7 +18975,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       } else {
         worktree = mainWorkspace ?? { status: row?.worktreePath || record || !journal ? 'unverified' : 'none' };
       }
-      const preserved = worktree.status === 'deliverable_inside'
+      const historicalFiles = projects.every(project => project.superseded) && meta && worktree.status === 'dirty_files'
+        && worktree.onlyUntracked && await inspectCloseoutWorktreeBranch(meta) === 'merged';
+      const preserved = historicalFiles || worktree.status === 'deliverable_inside'
         || ((allowRetain || args.retainedExecutions?.has(id)) &&
           (worktree.status === 'dirty_files' || worktree.status === 'unmerged_branch'));
       const needsProjectCleanup = !['none', 'removed'].includes(worktree.status) && !preserved;
@@ -18985,7 +18994,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       return {
         execution: { ...entry, activities, busy: executionBusy, protected: protectedFromArchive, status: row?.status ?? null,
-          worktree, result } satisfies CloseoutExecution,
+          worktree, result: preserved && result.state === 'retained' && !result.reason
+            ? { ...result, reason: 'keepReason' in worktree ? worktree.keepReason : undefined } : result } satisfies CloseoutExecution,
         archiveDeferred, files, meta, record, delivered,
       };
     };
@@ -20300,7 +20310,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           goal: item.description || item.title, request: closeoutMessage,
           conditions: args.conditions, continuable: ids, idle: args.idleReview === true, inventory: inspection.closeout,
           hostWillRecycle: true, blockers,
-          reports: load.projects.map(project => ({ id: project.activityId, title: project.view.title, phase: project.view.phase,
+          reports: (checkpoint ? load.projects : load.reports).map(project => ({ id: project.activityId, title: project.view.title, phase: project.view.phase,
             conclusion: project.conclusion?.slice(0, 2500), evidence: project.evidence?.slice(0, 1500) })),
           checkpoint: report?.activity, background: material ? material.background : undefined });
         const decision = args.acceptedEvidence && args.afterDelivery
@@ -21202,7 +21212,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return { status: 'failed', archived: false, notified: true, blockers: closeoutBlockersFor(load.item) };
       }
       const { evidence, unpublished: work } = await readCloseoutDeliveries(owner, parent, rootId, sourceId, start.session.clearedAt,
-        load.projects.flatMap(project => project.delivery ? [project.delivery.clientId] : []));
+        load.reports.flatMap(project => project.delivery ? [project.delivery.clientId] : []));
       if (!evidence) return { status: 'failed', archived: false, blockers: [{ code: 'missing_delivery' }] };
       const alreadyPublished = async () => Boolean(await published(attemptKey));
       if (archivedRoot) {
@@ -21427,7 +21437,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && target.afterDeliveryPermission === loop.permissionMode;
     const goals = await visibleDuplexGoals(owner, parent, rootId);
     const requests = goals.filter(goal => !goal.target.intent);
-    if (target?.followUp?.state === 'paused' || target?.followUp?.state === 'unconfirmed'
+    const latest = goals.at(-1);
+    if (latest?.target.intent && latest.id !== loop.sourceInputId && loop.requirement === 'deliver'
+      || target?.followUp?.state === 'paused' || target?.followUp?.state === 'unconfirmed'
       || requests.at(-1)?.target.keepOpen) executionState = 'pending';
     const retryProject = goalLoopRetryTarget(executions, new Set(projects.filter(project =>
       project.inputIds.includes(loop.sourceInputId) && project.closeoutContinuable).map(project => project.activityId)));
@@ -21539,7 +21551,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       sessionId: parent,
       signal: controller.signal,
       messages: { verification: t('bots.activity.goalNeedsVerification'), limit: t('bots.activity.goalReviewLimit'),
-        retryFailed: t('bots.activity.closeoutFailure.interrupted') },
+        retryFailed: t('bots.activity.closeoutFailure.interrupted'), changed: t('bots.activity.closeoutFailure.changed'),
+        failed: t('bots.activity.closeoutFailure.inspection') },
       facts: async ({ rootId, loop }) => await readGoalLoopFacts(owner, parent, rootId, loop),
       review: async ({ loop, facts, signal }) => await reviewGoal(owner, parent, loop.rootId, goalLoopReviewPrompt(loop, facts), signal,
         undefined, readAgentBotGoalLoopDecision),
@@ -21607,7 +21620,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             : blocker === 'archive_failed' ? t('bots.activity.lifecycleArchiveFailed')
               : blocker === 'permission_changed' || blocker === 'plan_mode' ? t('bots.activity.decision.scope')
                 : blocker === 'unrouted_input' ? t('bots.activity.archiveBusy') : text;
-        const title = root.target.goalUpdate?.title || root.target.new?.goal;
+        const title = (await visibleDuplexGoals(owner, parent, loop.rootId)).findLast(goal => goal.target.goalUpdate?.title)
+          ?.target.goalUpdate?.title || root.target.new?.goal;
         const blockedSession = loop.progress.blockers?.find(entry => entry.sessionId)?.sessionId;
         const task = blockedSession ? facts?.executions.find(entry => entry.sessionId === blockedSession)
           : loop.progress.closeoutAttempts ? facts?.executions.find(entry => entry.deliveryId) : undefined;
@@ -21901,12 +21915,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     profile: Awaited<ReturnType<typeof readLocalBuddy>>, ownerScope: ReturnType<typeof captureDataOwnerBroadcastScope>,
     manual?: { updatedAt?: number; sourceId?: string; replyId?: string }) => {
     const archive = async (): Promise<AgentBotActivityArchiveResult> => {
-      const { item, projects } = await loadActivityCloseout(owner, parent, rootId, profile);
+      const { item, projects, reports } = await loadActivityCloseout(owner, parent, rootId, profile);
       const root = await readAgentBotActivityRoot(owner.db, parent, rootId);
       if (item?.archivedAt !== undefined) return 'ok';
       if (!item?.canSupplement || (!manual && item.state !== 'completed') || item.updatedAt > cutoff || !root?.agentMeta
         || (manual?.updatedAt !== undefined && item.updatedAt !== manual.updatedAt)
-        || (projects.length && (!agentBotDeliveryReady(undefined, projects) || !item.closeout))
+        || (projects.length && (!agentBotDeliveryReady(undefined, reports) || !item.closeout))
         || (item.closeout && (item.closeout.phase !== 'completed' || item.closeout.goalStatus === 'incomplete'))
         || projects.some(project => !project.delivery?.finishedAt || project.delivery.finishedAt > cutoff
           || project.view.phase !== 'completed')
@@ -25465,6 +25479,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const page = await readAgentBotActivityTranscript(owner.db, {
         sessionId, rootId: detail.rootId, clearedAt: original.session.clearedAt, before,
         executionResult: detail.executionResult, executionUpdated: detail.executionUpdated,
+        currentInput: projects.some(project => project.superseded) ? detail.goalLoop?.sourceInputId : undefined,
       }, detail.projects.map(project => project.id));
       owner.assertCurrent();
       const restored = await restoreTaskImageRows(owner.client, page.rows);

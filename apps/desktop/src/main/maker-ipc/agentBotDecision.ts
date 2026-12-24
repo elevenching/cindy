@@ -194,3 +194,20 @@ export function agentBotAssignmentCoverage(text: string, targets: readonly Route
   }
   return !/[^\s\p{P}]/u.test(text.split('').filter((_, index) => !covered[index]).join(''));
 }
+
+export function supersededGoalReports<T extends {
+  inputIds: readonly string[];
+  view: { phase: string };
+  delivery?: { clientId: string; uncertain?: boolean };
+  held?: boolean;
+  closeoutContinuation?: unknown;
+  conclusion?: string;
+  evidence?: string;
+  terminalAt?: number;
+}>(projects: T[], source: string, orderedInputs: readonly string[]): Set<T> {
+  const reports = goalReceiptProjects(projects, source, orderedInputs);
+  const current = reports.filter(project => project.inputIds.includes(source));
+  if (!agentBotDeliveryReady(source, reports) || !agentBotDeliveryReady(source, current)) return new Set();
+  return new Set(projects.filter(project => !reports.includes(project) && project.terminalAt && project.delivery
+    && (project.view.phase === 'failed' || project.view.phase === 'completed')));
+}

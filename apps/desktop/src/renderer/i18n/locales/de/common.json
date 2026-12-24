@@ -16677,6 +16677,7 @@
       "archiveEmpty": "Keine archivierten Aktivitäten",
       "archiveBusy": "Diese Aktivität läuft, steht in der Warteschlange oder wartet auf eine Eingabe.",
       "archiveConfirmed": "Ziel und Prüfergebnisse werden geprüft. Nach Abschluss werden Ressourcen freigegeben und das Ziel archiviert.",
+      "superseded": "Durch eine spätere Aufgabe erledigt. Verlauf bleibt erhalten.",
       "goalNeedsVerification": "Das Ziel ist noch offen oder Prüfergebnisse fehlen. Weiterarbeiten?",
       "goalReviewLimit": "Das Ziel ist nach drei Prüfungen noch offen. Fortfahren?",
       "archiveChanged": "Die Aktivität wurde geändert. Prüfe den aktuellen Stand und versuche es erneut.",

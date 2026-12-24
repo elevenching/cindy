@@ -26,7 +26,9 @@ import type { AgentInputSerializedFile } from '../../shared/agentInputQueue.js';
 import type { BotTaskCoordination } from '../../shared/botTaskCoordination.js';
 import { readBuddyActivityCheckpoint } from './botTaskCoordination.js';
 import { isCloseoutContinuationActive, isCloseoutContinuableState } from './agentBotCloseoutContinuation.js';
-import { agentBotPublicationId, duplexMetaJson, duplexSurface, hasPendingAgentBotOwnerInput } from './agentBotLedger.js';
+import { supersededGoalReports } from './agentBotDecision.js';
+import { readAgentBotGoalLoopFromMeta } from './agentBotGoalLoop.js';
+import { readAgentBotActivityRoot, visibleDuplexGoals, agentBotPublicationId, duplexMetaJson, duplexSurface, hasPendingAgentBotOwnerInput } from './agentBotLedger.js';
 import { refineCreatedTaskTitle } from './createdTaskTitles.js';
 import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 
@@ -2065,6 +2067,9 @@ export function createBuddyActivityService() {
       }
       return {
         rootId: goals.rootId,
+        superseded: false,
+        terminalAt: row.status === 'completed' && ctx.phase === 'completed' && !ctx.continuation && !ctx.workerWait
+          && !ctx.startupPaused && !ctx.cancellation ? row.completionDeliveredAt ?? undefined : undefined,
         projectScope: ctx.projectPath ?? null,
         direct: Boolean(ctx.duplex?.direct),
         directResult: directResult(row, ctx),
@@ -2090,6 +2095,22 @@ export function createBuddyActivityService() {
         closeoutContinuable: isCloseoutContinuableState(ctx),
       };
     });
+    if (view?.exhaustive && roots && !view.undelivered && !view.executionSessionId) {
+      const candidates = new Set(projects.filter(project => project.terminalAt
+        && (project.view.phase === 'failed' || project.delivery?.uncertain)).map(project => project.rootId));
+      for (const rootId of candidates) {
+        const root = await readAgentBotActivityRoot(ports.db, parent, rootId);
+        const loop = readAgentBotGoalLoopFromMeta(root?.agentMeta, rootId);
+        if (!loop || loop.state === 'cancelled') continue;
+        const goals = await visibleDuplexGoals(ports, parent, rootId);
+        if (goals.findLast(goal => !goal.target.intent)?.id !== loop.sourceInputId) continue;
+        const group = projects.filter(project => project.rootId === rootId);
+        for (const project of supersededGoalReports(group, loop.sourceInputId, goals.map(goal => goal.id))) {
+          project.superseded = true;
+        }
+      }
+      ports.assertCurrent();
+    }
     return projects.reverse();
   }
 
