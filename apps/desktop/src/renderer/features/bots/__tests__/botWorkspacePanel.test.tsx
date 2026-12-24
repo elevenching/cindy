@@ -14,7 +14,7 @@ import * as archiveScheduleWarning from '@/features/scheduler/lib/archiveSchedul
 import type { Session } from '@/lib/ccAgent.types';
 import type { RunSessionActionOptions } from '@/features/cc-agent/hooks/useSessionLifecycleActions';
 import * as sessionService from '@/lib/sessionService';
-import { botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
+import { BOT_WORKSPACE_TASK_LIMIT, botTaskLiveDetail, classifyBotWorkspaceTasks, collectGroupAssistantSessions, useBotNestedTasksMap } from '../useBotWorkspaceData';
 import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { usePartnerInboxTaskAction } from '@/features/cc-agent/hooks/usePartnerInboxTaskAction';
 import { projectIdentityKeyForSession } from '@/features/cc-agent/lib/projectGrouping';
@@ -373,7 +373,24 @@ describe('classifyBotWorkspaceTasks', () => {
     expect(fresh.inbox.map(({ session }) => session.id)).toEqual([remote.id]);
     expect(fresh.inbox[0]?.unreadDone).toBe(true);
     expect(fresh.archived).toHaveLength(1);
+    expect(fresh.archivedCount).toBe(2);
     expect(classify(false).inbox[0]?.unreadDone).toBe(false);
+  });
+
+  it('keeps the archived total beyond the visible workspace limit', () => {
+    const archived = Array.from({ length: 191 }, (_, index) => makeSession({
+      id: `t-archived-${index}`,
+      title: `Archived ${index}`,
+      status: 'archived',
+      updatedAt: new Date(Date.parse('2026-12-06T10:00:00Z') - index * 1000).toISOString(),
+    }));
+    const summary = classifyBotWorkspaceTasks(
+      archived, new Set(), new Map(), new Map(), () => null, undefined, BOT_WORKSPACE_TASK_LIMIT,
+    );
+    expect(BOT_WORKSPACE_TASK_LIMIT).toBe(40);
+    expect(summary.archived).toHaveLength(BOT_WORKSPACE_TASK_LIMIT);
+    expect(summary.archived[0]?.session.id).toBe('t-archived-0');
+    expect(summary.archivedCount).toBe(191);
   });
 
   it('groups tasks across CC / Codex / Pi into native Inbox buckets (inbox, working, snoozed, archived)', () => {
@@ -586,6 +603,28 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
     expect(rows('archived')).toHaveLength(5);
     expect(rows('outputs')).toHaveLength(5);
     expect(group('outputs').parentElement?.lastElementChild).toBe(group('outputs'));
+  });
+
+  it('shows the full completed task total in the summary when archived history exceeds the visible limit', () => {
+    h.sessions = Array.from({ length: 191 }, (_, index) => makeSession({
+      id: `archived-${index + 1}`,
+      title: `Archived ${index + 1}`,
+      status: 'archived',
+      archivedAt: new Date(Date.UTC(2026, 11, 6, 10, 0, 0) - index * 1000).toISOString(),
+      userSendAt: new Date(Date.UTC(2026, 11, 6, 10, 0, 0) - index * 1000).toISOString(),
+    }));
+    render(
+      <UnavailableWorktreeProvider>
+        <BotGlanceTabBody
+          state={{ botId: 'bot-1', botName: 'Cindy', selectedTaskId: null }}
+          ctx={ctx}
+          active
+          shellVisible
+        />
+      </UnavailableWorktreeProvider>,
+    );
+    expect(screen.getByText('bots.glance.doneCount:191')).toBeTruthy();
+    expect(screen.getByTestId('bot-glance-section-archived')).toBeTruthy();
   });
 
   it('collapses all companion sidebar sections by default and remembers manual toggles across reopens and accounts', () => {

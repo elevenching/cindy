@@ -189,6 +189,24 @@ describe('partnerWorkspaceTasks', () => {
     expect(partnerSessionIdentityKey({ id: 's1' })).toBe(':s1');
   });
 
+  it('reports the full archived total when historyLimit truncates the visible archived list', () => {
+    const entries = Array.from({ length: 191 }, (_, index) => ({
+      session: makeSession({
+        id: `s-archived-${index}`,
+        status: 'archived',
+        archivedAt: new Date(NOW - index * 1000).toISOString(),
+      }),
+      signals: makeSignals(),
+      activityAtMs: NOW - index * 1000,
+    }));
+    const summary = classifyPartnerTaskList(entries, NOW, { historyLimit: 40 });
+    expect(summary.archived).toHaveLength(40);
+    expect(summary.archived[0]?.session.id).toBe('s-archived-0');
+    expect(summary.archived[39]?.session.id).toBe('s-archived-39');
+    expect(summary.archivedCount).toBe(191);
+    expect(summary.allTasks).toHaveLength(40);
+  });
+
   it('orders sidebarTasks by priority (awaiting/error, running, unread done, then idle recency)', () => {
     const summary = classifyPartnerTaskList(
       [
