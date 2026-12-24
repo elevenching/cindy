@@ -1571,6 +1571,12 @@ it('answers each amendment once and rejects an obsolete decision even when the m
   const sent = h.stage('a');
   const replies: string[] = [];
   const inputs: string[][] = [];
+  const observations: number[] = [];
+  h.port.observeAnswer = metrics => {
+    expect(Object.keys(metrics).sort()).toEqual(['answerMs', 'beginMs', 'candidatesMs', 'publishMs', 'queueMs', 'readyMs', 'restoreMs', 'totalMs']);
+    expect(Object.values(metrics).every(value => Number.isFinite(value) && value >= 0)).toBe(true);
+    observations.push(metrics.totalMs);
+  };
   h.port.answer = async ([input], pending) => {
     inputs.push(pending.map(item => item.reply));
     return { reply: 'answer ' + input.clientId, needsDecision: input.clientId !== 'chat' };
@@ -1597,6 +1603,7 @@ it('answers each amendment once and rejects an obsolete decision even when the m
   expect(batch.goal).toBe('latest');
   expect(batch.inputs[0]?.part).toBe('report only');
   expect(inputs).toEqual([[], ['answer a'], ['answer a', 'answer b'], ['answer a', 'answer b']]);
+  expect(observations).toHaveLength(4);
   expect(replies).toEqual(['answer a', 'answer b', 'answer chat', 'answer c']);
   expect(h.port.decideBatch).toHaveBeenCalledTimes(2);
   expect([...h.bound.keys()]).toEqual(['a']);

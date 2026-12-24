@@ -555,6 +555,7 @@ describe('buddyActivity reply hint routing', () => {
     expect(duplexHint).toContain('wait_for_workers');
     expect(duplexHint).toContain('{"name":"buddy_activity","args":{"action":"read","activity_id":"act-duplex-1"}}');
     expect(duplexHint).toContain('expected_revision（取本次 read 的 activity.revision）');
+    expect(duplexHint).toContain('progress（简短进展，最多 300 字符）');
     expect(duplexHint).toContain('phase、progress');
     expect(codexQuery).not.toContain('expected_revision');
     expect(duplexHint).toContain('list_available_models');

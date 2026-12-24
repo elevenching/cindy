@@ -206,7 +206,7 @@ import { controlWorktreeRecycle } from '../worktree/recycleControls.js';
 import { restoreTaskImageRows } from '../cindy-media/taskImageDelivery.js';
 import { readAgentBotActivityTranscript } from './agentBotActivityTranscript.js';
 import { AgentBotDecisionProblem, agentBotDeliveryReady, authorizeAgentBotActions, explainAgentBotActionRejection, type AgentBotAction, type AgentBotControlFacts, type AgentBotControlGrant } from './agentBotDecision.js';
-import { type AgentBotDecisionRequest, agentBotMergedReplyInstruction, runAgentBotModel, createAgentBotDuplex, waitForAgentBotBarrier, type ActivitySummary, type AgentBotNoticeSources } from './agentBotDuplex.js';
+import { type MarkAnswerStage, type AgentBotDecisionRequest, agentBotMergedReplyInstruction, runAgentBotModel, createAgentBotDuplex, waitForAgentBotBarrier, type ActivitySummary, type AgentBotNoticeSources } from './agentBotDuplex.js';
 import {
   agentBotCloseoutRequest,
   buildAgentBotActivityTurnEnvelope,
@@ -20811,7 +20811,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const resolveRoutingModel = async (
     sessionId: string,
     currentBuddy: Awaited<ReturnType<typeof readLocalBuddy>>,
-    options?: { applyPendingSwitch?: boolean },
+    options?: { applyPendingSwitch?: boolean; mark?: MarkAnswerStage },
   ) => {
     if (options?.applyPendingSwitch) {
       await agentSwitchPending.restore?.(sessionId);
@@ -20825,12 +20825,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     }
     const selected = await readAgentBotMainChatSelection(sessionId, currentBuddy);
+    options?.mark?.('selectionMs');
     const nativeRoute = await resolveAgentBotMainChatRoute({
       selected,
       resolveBuiltin: selection => resolveSessionExecution(selection, null),
       resolvePlugin: resolveAgentBotPluginRoute,
       unavailableMessage: model => t('bots.activity.decision.routerModelDetail').replace('{{model}}', model),
     });
+    options?.mark?.('routeMs');
     const providers = await getDesktopProviderService({ allowSideEffects: false })
       .listProviders({ allowSideEffects: false, snapshotOnly: true })
       .catch(() => []);
@@ -22792,7 +22794,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .map(({ request_id, question }) => ({ request_id, question })) ?? [];
     };
     const prepareRouting = async ([input, activities, signal, resolvedQuotedId, quotedContext]: AgentBotDecisionRequest,
-      batchSources?: string[], requestedRoots?: ReadonlySet<string>, reviewedProjects?: CloseoutProject[]): Promise<AgentBotRoutingOptions> => {
+      batchSources?: string[], requestedRoots?: ReadonlySet<string>, reviewedProjects?: CloseoutProject[],
+      mark?: MarkAnswerStage): Promise<AgentBotRoutingOptions> => {
       const quote = input.replyToClientId ? await visibleMessage(input.replyToClientId) : undefined;
       if (input.replyToClientId && !quote && !input.activityRootId && !input.receipt && !input.systemEvent) {
         throw new AgentBotDecisionProblem('target', 'The quoted message is no longer available.');
@@ -22800,6 +22803,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const quotedInputIds = quote?.role === 'user' && input.replyToClientId ? [input.replyToClientId]
         : readParallelBuddyMeta(quote?.agentMeta)?.inputIds ?? (quote?.replyId ? [quote.replyId] : undefined);
       const projects = reviewedProjects ?? await buddyActivities.listDuplexProjects(sessionId, buddyReceiptPorts(owner), { exhaustive: true });
+      mark?.('projectsMs');
       const projectsByRoot = new Map<string, typeof projects>();
       for (const project of projects) {
         const list = projectsByRoot.get(project.rootId) ?? [];
@@ -22898,11 +22902,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : undefined;
       await assertCurrent();
       const currentBuddy = await currentLink();
+      mark?.('activitiesMs');
       const { nativeRoute, model, supportsImages, modelIdentity, resumable, openRoutingModel } = await resolveRoutingModel(
         sessionId,
         currentBuddy,
-        { applyPendingSwitch: true },
+        { applyPendingSwitch: true, mark },
       );
+      mark?.('providersMs');
       const assertRouting = async () => {
         await assertCurrent();
       };
@@ -22941,6 +22947,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const includeTasks = !reviewedProjects && (batchSources ? batchSources.some(source => source !== 'system')
         : !input.systemEvent && !quotedContext?.pinnedActivityId);
       const eligibleIds = includeTasks ? [...new Set(projects.map(task => task.sessionId))] : [];
+      mark?.('historyMs');
       const [catalog, memory, archived, taskRows] = await Promise.all([
         includeTasks ? listVisibleRegisteredProjectPaths().catch(() => undefined) : undefined,
         maker.makerMemory?.getStore(buildBotMemoryScopeKey(start.botId)).then(store => store.getIndex()).catch(() => ''),
@@ -22951,12 +22958,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             isNull(sessions.remoteHostId), isNull(sessions.agentDeviceId), isNull(sessions.hiddenAt))) : [],
       ]);
       await assertRouting();
+      mark?.('catalogMs');
       const restorable = new Set(archived.map(item => item.rootId));
       const taskStatus = new Map(taskRows.filter(row => !isSessionSharedTaskActive(row.id)).map(row => [row.id, row.status]));
       const selectedTasks = !includeTasks ? [] : selectDirectTasks(projects, taskStatus, current, restorable,
         requestedRoots ?? new Set([input.activityRootId, input.referencedGoalId, resolvedQuotedId].filter((id): id is string => !!id)));
       const conversations = await recentExecutionChats({ ...owner, available: executionRuntime.available }, sessionId, selectedTasks.flatMap(({ project, archived }) =>
         archived ? [] : [{ sessionId: project.sessionId, activityId: project.rootId }]));
+      mark?.('chatsMs');
       const scope = [sessionId, start.botId, start.session.clearedAt];
       const previews = new Map<string, symbol>();
       const showPreview = (inputId: string, text?: string) => {
@@ -23334,11 +23343,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return row?.text === input.text && (await readAgentBotGoalVersion(owner, sessionId, grant.id))?.id === input.clientId;
       },
       decide: async (...request) => routeAgentBotInput(await prepareRouting(request)),
-      answer: async (request, pending) => {
+      observeAnswer: metrics => log.debug('Agent Bot answer timing', metrics),
+      answer: async (request, pending, mark) => {
         const id = request[0].clientId;
         const prior = await visibleMessage(agentBotPublicationId(id, id, 'decision-request'));
         if (prior?.role === 'assistant') return { reply: extractPlainText(prior.content), needsDecision: true };
-        const options = await prepareRouting(request);
+        mark('priorMs');
+        const options = await prepareRouting(request, undefined, undefined, undefined, mark);
+        mark('participantsMs');
         const answer = await routeAgentBotInput({ ...options, scope: [...options.scope, 'dialogue'],
           legacyScope: undefined, dialogue: pending });
         if (!('targets' in answer) || !answer.reply || answer.targets.length) {

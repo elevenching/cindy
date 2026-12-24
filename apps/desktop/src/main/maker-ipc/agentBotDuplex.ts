@@ -184,6 +184,11 @@ export interface AgentBotRunReplyObject {
   failureReason?: string;
 }
 
+type AnswerStage = 'beginMs' | 'readyMs' | 'restoreMs' | 'candidatesMs' | 'priorMs' | 'projectsMs'
+  | 'activitiesMs' | 'selectionMs' | 'routeMs' | 'providersMs' | 'historyMs' | 'catalogMs' | 'chatsMs'
+  | 'participantsMs' | 'answerMs' | 'publishMs';
+export type MarkAnswerStage = (stage: AnswerStage) => void;
+
 export interface AgentBotDuplexPorts {
   sessionId: string;
   restorePending?(): Promise<{ input: Input; rootId?: string; targets?: AgentBotInputTarget[] }[]>;
@@ -227,7 +232,8 @@ export interface AgentBotDuplexPorts {
   observeRouting?(metrics: {
     queueMs: number; elapsedMs: number; combined: boolean; fallback: boolean; failed: boolean; batchSize: number; source: string;
   }): void;
-  answer?(request: AgentBotDecisionRequest, pending: readonly { text: string; reply: string }[]): Promise<{ reply: string; needsDecision: boolean }>;
+  observeAnswer?(metrics: Partial<Record<AnswerStage, number>> & { queueMs: number; totalMs: number }): void;
+  answer?(request: AgentBotDecisionRequest, pending: readonly { text: string; reply: string }[], mark: MarkAnswerStage): Promise<{ reply: string; needsDecision: boolean }>;
   decideBatch?(requests: AgentBotDecisionRequest[], replies?: string[]): Promise<Route[]>;
   beginDecision?(input: Input): Promise<void>;
   authorize?(input: Input, actions: AgentBotAction[], signal: AbortSignal, mixed: boolean): Promise<AgentBotControlGrant[]>;
@@ -826,9 +832,11 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
     return { candidates, explicitRoot, quoted };
   }
 
-  async function dialogueRequest(chat: Chat, job: QueuedDecision, signal: AbortSignal): Promise<AgentBotDecisionRequest> {
+  async function dialogueRequest(chat: Chat, job: QueuedDecision, signal: AbortSignal, mark?: MarkAnswerStage): Promise<AgentBotDecisionRequest> {
     await job.ports.waitUntilReady(signal);
+    mark?.('readyMs');
     await restoreActivities(chat, job.ports, signal);
+    mark?.('restoreMs');
     const { candidates, quoted } = await resolveCandidates(chat, job.input, job.ports);
     const { allOpenSummaries, activeQuoted, quotedContext } = selectCandidates(candidates, job.input, quoted);
     return [job.input, allOpenSummaries, signal, activeQuoted?.id, quotedContext];
@@ -851,12 +859,25 @@ export function createAgentBotDuplex(ownerBurstMs = 0) {
         const job = pending.at(-1)!;
         if (!job.reply) {
           const { input, ports } = job;
+          let last = performance.now();
+          const queueMs = Math.round(last - job.queuedAt);
+          const stages: Partial<Record<AnswerStage, number>> = {};
+          const mark: MarkAnswerStage = stage => {
+            const now = performance.now();
+            stages[stage] = Math.round(now - last);
+            last = now;
+          };
           await ports.beginDecision?.(input);
-          const request = await dialogueRequest(chat, job, signal);
+          mark('beginMs');
+          const request = await dialogueRequest(chat, job, signal, mark);
+          mark('candidatesMs');
           const previous = pending.slice(0, -1).map(item => ({ text: item.input.text, reply: item.reply! }));
-          const answer = await ports.answer!(request, previous);
+          const answer = await ports.answer!(request, previous, mark);
+          mark('answerMs');
           signal.throwIfAborted();
           await ports.notice?.(input, { reply: answer.reply, ...(answer.needsDecision && { needsDecision: true }) });
+          mark('publishMs');
+          ports.observeAnswer?.({ queueMs, ...stages, totalMs: Math.round(last - job.queuedAt) });
           if (answer.needsDecision) job.reply = answer.reply;
           else {
             await ports.skip?.(input, 'displayed');
