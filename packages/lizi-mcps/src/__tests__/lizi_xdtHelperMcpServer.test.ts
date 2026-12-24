@@ -684,6 +684,46 @@ function parsePayload(result: unknown): Record<string, unknown> {
 }
 
 describe("cindy_helper MCP server", () => {
+  it('corrects nested helper entries without exposing arguments or invoking the inner operation', async () => {
+    let available = true;
+    const buddyActivity = vi.fn(async () => ({ ok: true }));
+    const authorizeCall = vi.fn(async () => ({ ok: true as const }));
+    const server = createXdtHelperMcpServer({ buddyActivity, buddyActivityAvailable: () => available, authorizeCall },
+      { agentKind: 'claude-code', workingDir: '/fixture', sessionId: 'child' });
+    const client = new Client({ name: 'helper-retry', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const call = (name: string, args: Record<string, unknown>) => client.callTool({ name: 'call_tool', arguments: { name, args } });
+      const read = { action: 'read', activity_id: TARGET_SESSION_ID };
+      const nested = { name: 'buddy_activity', args: read };
+      const result = await call('call_tool', nested);
+      expect(result.isError).toBe(true);
+      expect(parsePayload(result)).toEqual({ ok: false, errorCode: 'UNKNOWN_TOOL', data: { hint: expect.stringContaining('name="buddy_activity"') } });
+      expect(JSON.stringify(result)).not.toContain(TARGET_SESSION_ID);
+      expect(parsePayload(await call('list_tools', { name: 'buddy_activity' }))).toEqual({
+        ok: false, errorCode: 'UNKNOWN_TOOL', data: { hint: expect.stringContaining('list_tools') },
+      });
+      expect(parsePayload(await client.callTool({ name: 'list_tools', arguments: { name: 'call_tool' } }))).toMatchObject({
+        errorCode: 'CAPABILITY_NOT_AVAILABLE', data: { hint: expect.stringContaining('call_tool') },
+      });
+      available = false;
+      const blocked = parsePayload(await call('call_tool', nested));
+      expect(blocked).toEqual(parsePayload(await call('call_tool', { name: 'missing-operation', args: read })));
+      expect(JSON.stringify(blocked)).not.toContain('buddy_activity');
+      expect(parsePayload(await call('buddy_activity', read))).toMatchObject({ errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+      expect(buddyActivity).not.toHaveBeenCalled();
+      expect(authorizeCall).not.toHaveBeenCalled();
+      available = true;
+      expect(parsePayload(await call('buddy_activity', read))).toMatchObject({ ok: true });
+      expect(buddyActivity).toHaveBeenCalledOnce();
+      expect(authorizeCall).toHaveBeenCalledOnce();
+      expect(parsePayload(await call('missing-operation', {}))).toMatchObject({
+        errorCode: 'UNKNOWN_TOOL', data: { available: expect.arrayContaining(['buddy_activity']) },
+      });
+    } finally { await client.close(); await server.close(); }
+  });
+
   it('discovers shared progress and checks the live history scope before reading the link', async () => {
     const context = { agentKind: 'codex' as const, workingDir: '', sessionId: 'mine', sessionInstanceId: 'instance' };
     const link = 'cindy://session/session?device=fixture';

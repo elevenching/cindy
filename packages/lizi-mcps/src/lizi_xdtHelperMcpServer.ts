@@ -343,6 +343,9 @@ function registerListToolsEntry(
       }
       if (name) {
         const tool = registry.get(name);
+        if (!tool && (name === 'call_tool' || name === 'list_tools')) {
+          return errorPayload('CAPABILITY_NOT_AVAILABLE', 'call_tool 和 list_tools 是入口。请用 list_tools 查询具体操作名，或不传参数查看类目。');
+        }
         if (!tool || tool.hidden || !toolAllowed(allowed, tool)) return errorPayload('CAPABILITY_NOT_AVAILABLE', '工具未注册或不属于当前任务。');
         return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, tool: {
           name: tool.name, ...(name === 'send_to_session' ? await taskOptions(device, provider_device_id) : {}),
@@ -419,6 +422,26 @@ const DEFAULT_REMOTE_CATEGORIES: ReadonlySet<string> = new Set(
 const DEFAULT_LOCAL_NO_SESSION_ALLOW: HelperSurfaceAllow = { categories: DEFAULT_LOCAL_CATEGORIES };
 const NONE_ALLOW: HelperSurfaceAllow = { categories: EMPTY_CATEGORIES };
 
+function unknownHelperOperation(
+  registry: XdtHelperToolRegistry,
+  allowed: HelperSurfaceAllow,
+  name: string,
+  args?: Record<string, unknown>,
+) {
+  if (name === 'list_tools') {
+    return errorPayload('UNKNOWN_TOOL', '请直接调用 cindy_helper 的 list_tools，把查询参数传给它，去掉外层 call_tool。');
+  }
+  if (name === 'call_tool') {
+    const inner = typeof args?.name === 'string' ? registry.get(args.name) : undefined;
+    const target = inner && !inner.hidden && toolAllowed(allowed, inner)
+      ? `直接传 name="${inner.name}"` : '将 name 改为 list_tools 返回的具体操作名';
+    return errorPayload('UNKNOWN_TOOL', `已选中 call_tool，参数重复嵌套。请${target}，把具体操作的参数对象直接放入 args，只保留一层 {name, args}。`);
+  }
+  return errorPayload('UNKNOWN_TOOL', 'Unknown helper tool.', {
+    available: registry.list().filter((tool) => toolAllowed(allowed, tool)).map((tool) => tool.name),
+  });
+}
+
 function createXdtHelperCallHandler(
   registry: XdtHelperToolRegistry,
   telemetry: {
@@ -445,9 +468,7 @@ function createXdtHelperCallHandler(
           ...(telemetry.getHostCaller() ? { caller: telemetry.getHostCaller() } : {}) },
         () => registry.call(name, args, signal),
       )
-      : errorPayload('UNKNOWN_TOOL', 'Unknown helper tool.', {
-          available: registry.list().filter((tool) => toolAllowed(allowed, tool)).map((tool) => tool.name),
-        });
+      : unknownHelperOperation(registry, allowed, name, args);
     logToolResultErrorCode({
       logger: telemetry.logger,
       server: 'cindy_helper',
