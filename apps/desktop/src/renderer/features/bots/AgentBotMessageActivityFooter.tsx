@@ -1,6 +1,6 @@
 import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
-import { useEffect, useState, type ReactNode } from 'react';
-import { Target } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
+import { ChevronDown, ChevronUp, Target } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -85,13 +85,15 @@ export function AgentBotReplyPending({ avatar, botId, sessionId, inputId, proces
 
 const activityFooterRevealClass = 'pointer-events-none opacity-0 transition-opacity duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] focus-within:pointer-events-auto focus-within:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 motion-reduce:transition-none [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100';
 
-function ActivityFooter({ children, align, wrap, revealOnHover }: {
+function ActivityFooter({ children, align, wrap, revealOnHover, ref }: {
+  ref?: Ref<HTMLDivElement>;
   children: ReactNode;
   align: 'start' | 'end';
   wrap?: boolean;
   revealOnHover?: boolean;
 }) {
   return <div
+    ref={ref}
     data-agent-bot-activity-footer=""
     data-chat-copy-exclude
     {...{ [SHARE_EXCLUDE_ATTR]: '' }}
@@ -104,21 +106,86 @@ function ActivityFooter({ children, align, wrap, revealOnHover }: {
 const activityIconButtonClass = 'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] aria-expanded:bg-[var(--surface-hover)] aria-expanded:text-foreground';
 const activityTitleButtonClass = 'inline-flex h-6 min-w-0 max-w-[min(40rem,70vw)] items-center justify-start gap-1.5 rounded-md px-2 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] aria-expanded:bg-[var(--surface-hover)] aria-expanded:text-foreground';
 
-export function AgentBotActivityReplyLink({ botId, sessionId, rootId, speakerLabel }: {
+type ReplyLinkProps = {
   botId: string; sessionId: string; rootId: string; speakerLabel?: string;
-}) {
+};
+
+function ActivityReplyButton({ botId, sessionId, rootId, speakerLabel }: ReplyLinkProps) {
   const { t } = useTranslation();
   const action = t('bots.duplex.viewActivity');
   const label = speakerLabel ? action + ' · ' + speakerLabel : action;
+  return <button type="button" className={speakerLabel ? activityTitleButtonClass : activityIconButtonClass}
+    aria-label={label} title={label} onClick={event => {
+      void openActivity({ botId, sessionId }, rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
+      event.currentTarget.blur();
+    }}>
+    <Target size={14} aria-hidden />
+    {speakerLabel && <span className="min-w-0 max-w-[min(28rem,60vw)] truncate text-left" title={speakerLabel}>{speakerLabel}</span>}
+  </button>;
+}
+
+export function AgentBotActivityReplyLink(props: ReplyLinkProps) {
   return <ActivityFooter align="start" revealOnHover>
-    <button type="button" className={speakerLabel ? activityTitleButtonClass : activityIconButtonClass}
-      aria-label={label} title={label} onClick={event => {
-        void openActivity({ botId, sessionId }, rootId).catch(() => toast.error(t('bots.dmThread.openFailed')));
-        event.currentTarget.blur();
-      }}>
-      <Target size={14} aria-hidden />
-      {speakerLabel && <span className="min-w-0 max-w-[min(28rem,60vw)] truncate text-left" title={speakerLabel}>{speakerLabel}</span>}
-    </button>
+    <ActivityReplyButton {...props} />
+  </ActivityFooter>;
+}
+
+type LaunchedGoalProps = {
+  botId: string;
+  sessionId: string;
+  goals: readonly { rootId: string; title?: string }[];
+};
+
+export function AgentBotLaunchedGoals(props: LaunchedGoalProps) {
+  const first = props.goals[0];
+  if (!first) return null;
+  if (props.goals.length === 1) {
+    return <AgentBotActivityReplyLink botId={props.botId} sessionId={props.sessionId} rootId={first.rootId} speakerLabel={first.title} />;
+  }
+  return <MultipleLaunchedGoals {...props} />;
+}
+
+function MultipleLaunchedGoals({ botId, sessionId, goals }: LaunchedGoalProps) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const footerRef = useRef<HTMLDivElement>(null);
+  const first = goals[0];
+
+  useEffect(() => {
+    const footer = footerRef.current;
+    if (!expanded || !footer || window.matchMedia?.('(hover: none)').matches) return;
+    const message = footer.closest('[class~="group/message"]');
+    if (!message) return;
+    const onLeave = () => {
+      if (!footer.contains(document.activeElement)) setExpanded(false);
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      if (event.relatedTarget instanceof Node && footer.contains(event.relatedTarget)) return;
+      if (!message.matches(':hover')) setExpanded(false);
+    };
+    message.addEventListener('pointerleave', onLeave);
+    footer.addEventListener('focusout', onFocusOut);
+    return () => {
+      message.removeEventListener('pointerleave', onLeave);
+      footer.removeEventListener('focusout', onFocusOut);
+    };
+  }, [expanded]);
+
+  const label = t('bots.duplex.viewActivities', { total: goals.length });
+  const Chevron = expanded ? ChevronUp : ChevronDown;
+  return <ActivityFooter ref={footerRef} align="start" wrap revealOnHover>
+    <div className="flex min-w-0 max-w-full items-center">
+      <ActivityReplyButton botId={botId} sessionId={sessionId} rootId={first.rootId} speakerLabel={first.title} />
+      <button type="button" className={activityIconButtonClass} aria-label={label} title={label}
+        aria-expanded={expanded} onClick={event => {
+          setExpanded(value => !value);
+          if (event.detail > 0) event.currentTarget.blur();
+        }}>
+        <Chevron size={14} aria-hidden />
+      </button>
+    </div>
+    {expanded && goals.slice(1).map(goal => <ActivityReplyButton key={goal.rootId} botId={botId}
+      sessionId={sessionId} rootId={goal.rootId} speakerLabel={goal.title} />)}
   </ActivityFooter>;
 }
 

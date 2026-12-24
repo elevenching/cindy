@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { Provider as TooltipProvider } from '@radix-ui/react-tooltip';
@@ -153,13 +153,16 @@ it.each(['direct', 'delivery'])('waits for the confirmed %s reply before showing
   await waitFor(() => expect(document.querySelectorAll('[data-bot-reply-bubble]')).toHaveLength(1));
   expect(document.querySelector('[data-bot-reply-bubble]')?.textContent).toContain('我会先核对。');
   expect(document.querySelector(`[data-bot-reply-target="${inputId}"]`)?.textContent).toContain('查一下');
-  const row = document.querySelector('[data-message-client-id="agent-bot-publication:fixture"]')!;
-  const targets = row.querySelectorAll('[data-agent-bot-activity-footer]');
+  const row = document.querySelector<HTMLElement>('[data-message-client-id="agent-bot-publication:fixture"]')!;
+  const footer = within(row);
   if (kind === 'direct') {
-    expect(targets).toHaveLength(2);
-    expect(targets[0]?.querySelector('button')?.title).toContain('新目标甲');
-    expect(targets[1]?.querySelector('button')?.title).toContain('新目标乙');
+    expect(footer.getByText('新目标甲')).toBeTruthy();
+    expect(footer.queryByText('新目标乙')).toBeNull();
+    const toggle = footer.getByRole('button', { name: i18n.t('bots.duplex.viewActivities', { total: 2 }), expanded: false });
+    fireEvent.click(toggle);
+    expect(footer.getByText('新目标乙')).toBeTruthy();
+    expect(footer.queryByText('已有目标')).toBeNull();
   } else {
-    expect(targets).toHaveLength(1);
+    expect(row.querySelectorAll('[data-agent-bot-activity-footer]')).toHaveLength(1);
   }
 });

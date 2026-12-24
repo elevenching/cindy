@@ -4,7 +4,7 @@ import {
 } from '../../../shared/buddyActivity';
 import { BotChatReplyTarget } from '@/features/bots/BotChatQuoteViews';
 import { BotStartedTasksFooter, type BotStartedTask, type ReplyAccessPrompt } from './BotStartedTasks';
-import { AgentBotActivityReplyLink } from '@/features/bots/AgentBotMessageActivityFooter';
+import { AgentBotActivityReplyLink, AgentBotLaunchedGoals } from '@/features/bots/AgentBotMessageActivityFooter';
 import { useBotChatQuote } from '@/features/bots/botChatQuoteContext';
 import { botReplyQuoteFor } from '@/features/bots/botDmQuote';
 import { hasRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
@@ -311,10 +311,8 @@ export const AssistantMessage = memo(function AssistantMessage({
   const activityReplyLink = currentSessionId && activityBotId && agentBotActivityId ? (
     <AgentBotActivityReplyLink botId={activityBotId} sessionId={currentSessionId} rootId={agentBotActivityId} speakerLabel={agentBotSpeakerLabel} />
   ) : currentSessionId && activityBotId && launchedGoals?.length ? (
-    <div className="flex min-w-0 items-center gap-1">
-      {launchedGoals.map(goal => <AgentBotActivityReplyLink key={goal.rootId} botId={activityBotId}
-        sessionId={currentSessionId} rootId={goal.rootId} speakerLabel={goal.title} />)}
-    </div>
+    <AgentBotLaunchedGoals key={`${messageClientId}-${Boolean(actionBar)}`}
+      botId={activityBotId} sessionId={currentSessionId} goals={launchedGoals} />
   ) : null;
 
   return (

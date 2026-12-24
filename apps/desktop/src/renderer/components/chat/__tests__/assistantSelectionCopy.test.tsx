@@ -7,6 +7,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
+const openActivity = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('@/features/bots/AgentBotActivityWorkspace', () => ({ openActivity }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'copy-test' } }) }));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
@@ -148,40 +150,50 @@ describe('assistant reply copy', () => {
     expect(prevented).toBe(false);
     expect(setData).not.toHaveBeenCalled();
   });
+});
+
+describe('assistant activity links', () => {
+  const goals = [
+    { rootId: 'goal-1', title: 'First' },
+    { rootId: 'goal-2', title: 'Second' },
+    { rootId: 'goal-3', title: 'Third' },
+  ];
+  const reply = (props: {
+    agentBotActivityId?: string;
+    agentBotSpeakerLabel?: string;
+    launchedGoals?: typeof goals;
+    showActionBar?: boolean;
+  }) => (
+    <MemoryRouter>
+      <Tooltip.Provider>
+        <ConfirmDialogProvider>
+          <BotChatQuoteProvider value={{
+            sessionId: 'lead-1',
+            agentBotId: 'bot-1',
+            names: { owner: 'Owner', companion: 'Bot' },
+            getMessage: () => undefined,
+            isFirstReplyFor: () => false,
+            showReplyTargets: false,
+            locate: () => {},
+          }}>
+            <AssistantMessage
+              pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+              workingDir="/w"
+              content="Done"
+              currentSessionId="lead-1"
+              messageClientId="assistant-1"
+              showActionBar
+              simplifiedBotConversation
+              {...props}
+            />
+          </BotChatQuoteProvider>
+        </ConfirmDialogProvider>
+      </Tooltip.Provider>
+    </MemoryRouter>
+  );
 
   it('orders actions before the hover-revealed activity target outside the assistant bubble', async () => {
-    let container!: HTMLElement;
-    await act(async () => {
-      ({ container } = render(
-        <MemoryRouter>
-          <Tooltip.Provider>
-            <ConfirmDialogProvider>
-              <BotChatQuoteProvider value={{
-                sessionId: 'lead-1',
-                agentBotId: 'bot-1',
-                names: { owner: 'Owner', companion: 'Bot' },
-                getMessage: () => undefined,
-                isFirstReplyFor: () => false,
-                showReplyTargets: false,
-                locate: () => {},
-              }}>
-                <AssistantMessage
-                  pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
-                  workingDir="/w"
-                  content="Done"
-                  currentSessionId="lead-1"
-                  messageClientId="assistant-1"
-                  agentBotActivityId="activity-1"
-                  agentBotSpeakerLabel="Task long title"
-                  showActionBar
-                  simplifiedBotConversation
-                />
-              </BotChatQuoteProvider>
-            </ConfirmDialogProvider>
-          </Tooltip.Provider>
-        </MemoryRouter>,
-      ));
-    });
+    const container = await renderSettled(reply({ agentBotActivityId: 'activity-1', agentBotSpeakerLabel: 'Task long title' }));
     const bubble = container.querySelector('[data-bot-reply-bubble]');
     const target = screen.getByRole('button', { name: 'bots.duplex.viewActivity · Task long title' });
     const copyButton = screen.getByRole('button', { name: 'chat.messageActionBar.copy' });
@@ -193,5 +205,66 @@ describe('assistant reply copy', () => {
     expect(footer?.className).toContain('opacity-0');
     expect(footer?.className).toContain('group-hover/message:opacity-100');
     expect(copyButton.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('keeps a single launched goal directly clickable without a disclosure', async () => {
+    await renderSettled(reply({ launchedGoals: goals.slice(0, 1) }));
+    expect(screen.queryByRole('button', { name: 'bots.duplex.viewActivities' })).toBeNull();
+    fireEvent.click(screen.getByText('First'));
+    expect(openActivity).toHaveBeenLastCalledWith({ botId: 'bot-1', sessionId: 'lead-1' }, 'goal-1');
+  });
+
+  it('expands all goals separately from opening them and resets when the message is no longer hovered', async () => {
+    const root = await renderSettled(reply({ launchedGoals: goals }));
+    const message = root.querySelector('[data-selection-quote-scope]')!;
+    fireEvent.pointerEnter(message);
+    const toggle = screen.getByRole('button', { name: 'bots.duplex.viewActivities', expanded: false });
+    expect(screen.queryByText('Second')).toBeNull();
+    expect(screen.queryByText('Third')).toBeNull();
+    openActivity.mockClear();
+    toggle.focus();
+    fireEvent.click(toggle, { detail: 1 });
+    expect(document.activeElement).not.toBe(toggle);
+    expect(openActivity).not.toHaveBeenCalled();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    for (const goal of goals) {
+      fireEvent.click(screen.getByText(goal.title));
+      expect(openActivity).toHaveBeenLastCalledWith({ botId: 'bot-1', sessionId: 'lead-1' }, goal.rootId);
+    }
+    fireEvent.pointerLeave(message);
+    expect(screen.queryByText('Second')).toBeNull();
+    fireEvent.pointerEnter(message);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Third')).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByText('Third')).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(screen.queryByText('Third')).toBeNull();
+  });
+
+  it('resets expansion when the action bar disappears and comes back', async () => {
+    const view = render(reply({ launchedGoals: goals }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.duplex.viewActivities' }));
+    expect(screen.getByText('Second')).toBeTruthy();
+    view.rerender(reply({ launchedGoals: goals, showActionBar: false }));
+    expect(screen.queryByText('Second')).toBeNull();
+    view.rerender(reply({ launchedGoals: goals }));
+    expect(screen.getByRole('button', { name: 'bots.duplex.viewActivities', expanded: false })).toBeTruthy();
+    expect(screen.queryByText('Second')).toBeNull();
+    await act(async () => {});
+  });
+
+  it('keeps goals visible during keyboard navigation and collapses when focus leaves', async () => {
+    const root = await renderSettled(reply({ launchedGoals: goals }));
+    const toggle = screen.getByRole('button', { name: 'bots.duplex.viewActivities' });
+    toggle.focus();
+    fireEvent.click(toggle);
+    fireEvent.pointerLeave(root.querySelector('[data-selection-quote-scope]')!);
+    fireEvent.mouseOver(document.body);
+    const second = screen.getByRole('button', { name: 'bots.duplex.viewActivity · Second' });
+    act(() => second.focus());
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    await act(async () => second.blur());
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
   });
 });
