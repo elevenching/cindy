@@ -191,6 +191,7 @@ const ensureGroupAssistantSession = ${slice('ensureGroupAssistantSession: async 
 const groupDispatch = ${groupDispatch.slice('dispatch: '.length)};
 const remoteExecWake = ${remoteExecWake};
 return { ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession, dispatchBuddyProject, inputHandoffContinuation, remoteExecWake,
+${slice('recoverDirectInbox: async (', '\n      ensureCanonicalSession:', registerSource.indexOf('companionCloud: createCompanionCloudHost({'))}
 captureFromSession: ${slice('async function captureSessionAgentRequest(', '\nexport async function collectHandoffFilesForOwnerInput(')},
 buildQueuedItem: ${slice('async function buildSessionControlInputItem(params: {', '\n  const workerInputs =')},
 ${slice('onDiscardedQueuedMessage: (sessionId, item, opts) => {', '\n    hasPendingCredentialSwitch: createDeferredRestartQueueGate(')}
@@ -205,6 +206,7 @@ const loadBotTaskDispatch = new Function(
   `with (scope) { return (function () { ${botTaskDispatchSlice()} })(); }`,
 ) as (scope: object) => {
   inputHandoffContinuation: (sessionId: string, requestId: string, message: string, route?: unknown) => Promise<void>;
+  recoverDirectInbox: (sessionId: string, assertHome: () => void) => Promise<void>;
   remoteExecWake: (input: { sessionId: string; clientId: string; message: string; assertDispatchCurrent(): void }) => Promise<{ ok: boolean }>;
   captureFromSession: typeof import('../register.js').captureSessionAgentRequest;
   buildQueuedItem: (input: Record<string, unknown>) => Promise<AgentInputQueuedMessage>;
@@ -928,6 +930,36 @@ it.each([{ dispatcherSessionId: 'external' }, { origin: { kind: 'session', sende
   expect(result).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
   expect(submit).not.toHaveBeenCalled();
   expect(h.sentTo).toEqual([]);
+});
+
+describe('cloud mirror direct inbox recovery', () => {
+  it('skips ordinary companions and propagates Agent Bot recovery failures for retry', async () => {
+    const submit = vi.fn().mockRejectedValueOnce(new Error('INBOX_BUSY'));
+    const assertHome = vi.fn();
+    const { recoverDirectInbox } = botTaskDispatchHarness({}, {}, {
+      isAgentBotCanonical: async (id: string) => id === 'agent',
+      submitBuddyParallelInput: submit,
+    });
+    await recoverDirectInbox('ordinary', assertHome);
+    expect(submit).not.toHaveBeenCalled();
+    await expect(recoverDirectInbox('agent', assertHome)).rejects.toThrow('INBOX_BUSY');
+    await recoverDirectInbox('agent', assertHome);
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submit).toHaveBeenCalledWith('agent', undefined, assertHome, true);
+  });
+
+  it('checks the home device again after resolving the companion mode', async () => {
+    let home = true;
+    const submit = vi.fn();
+    const { recoverDirectInbox } = botTaskDispatchHarness({}, {}, {
+      isAgentBotCanonical: async () => { home = false; return true; },
+      submitBuddyParallelInput: submit,
+    });
+    await expect(recoverDirectInbox('agent', () => {
+      if (!home) throw new Error('HOME_CHANGED');
+    })).rejects.toThrow('HOME_CHANGED');
+    expect(submit).not.toHaveBeenCalled();
+  });
 });
 
 describe('scheduled session delegation', () => {
