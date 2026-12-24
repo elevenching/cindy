@@ -1,4 +1,4 @@
-import { messageWindow, routingWindowEnabled, routingWindowSizes, withinAnchorBudget } from './agentBotRoutingWindow.js';
+import { messageWindow, routingWindowEnabled, routingWindowLimit, withinAnchorBudget } from './agentBotRoutingWindow.js';
 import { createHash } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -965,21 +965,34 @@ export async function routeAgentBotBatch(requests: AgentBotRoutingOptions[]): Pr
     ? await options.legacyVisibleIds?.() ?? new Set(options.messages?.map(message => message.id))
     : undefined;
   let compacted = false;
-  for (const size of routingWindowSizes) {
+  let lower = 0;
+  let upper: number = routingWindowLimit;
+  let size = upper;
+  for (;;) {
     try {
-      return await routeWindow(requests, options, state, file, key, nativeKey, inputIds, size, legacyIds, () => {
+      return await routeWindow(requests, options, state, file, key, nativeKey, inputIds, size, size < upper, legacyIds, () => {
         compacted ||= Boolean(options.takeCompaction?.(nativeKey));
         return compacted;
       });
     } catch (error) {
-      if (!(error instanceof AnchorOverflow) || !size) throw error;
+      if (error instanceof AnchorFits) lower = size;
+      else if (error instanceof AnchorOverflow && size > lower) {
+        if (error.limit !== undefined) {
+          upper = error.limit;
+          size = upper;
+          continue;
+        }
+        upper = Math.min(size - 1, options.messages?.length ?? 0);
+      } else throw error;
+      size = Math.ceil((lower + upper) / 2);
     }
   }
-  throw new AnchorOverflow();
 }
 
+class AnchorFits extends Error {}
+
 class AnchorOverflow extends Error {
-  constructor() { super('Agent Bot anchor exceeds the 100k token budget.'); }
+  constructor(readonly limit?: number) { super('Agent Bot anchor exceeds the 100k token budget.'); }
 }
 
 async function routeWindow(
@@ -991,6 +1004,7 @@ async function routeWindow(
   nativeKey: string,
   inputIds: Set<string>,
   size: number,
+  probe: boolean,
   legacyIds: ReadonlySet<string> | undefined,
   takeCompaction: () => boolean,
 ): Promise<Route[]> {
@@ -1148,7 +1162,7 @@ async function routeWindow(
     const rollover = archiveChanged && archived && archived.length >= 3 && priorArchive?.lastId
       && priorArchive.prefix === digest(archived.slice(1)) && !archived.some(item => item.id === priorArchive.lastId);
     if (routingWindowEnabled && !fullAnchor && !repair && state.windowSize && size > state.windowSize
-      && indexedMessages.length > state.windowSize) throw new AnchorOverflow();
+      && indexedMessages.length > state.windowSize) throw new AnchorOverflow(state.windowSize);
     const updated: ReturnType<typeof activitySkeleton>[] = [];
     const activityEvents: Record<string, unknown>[] = [];
     for (const activity of allOpenActivities) {
@@ -1227,6 +1241,7 @@ async function routeWindow(
       if (repair) throw new Error('Agent Bot repair exceeds the routing budget.');
       throw new AnchorOverflow();
     }
+    if (probe) throw new AnchorFits();
     const metrics = { anchorChars: fullAnchor ? payload.length : 0, windowCount: indexedMessages.length, floor: windowFrom ?? 0 };
     const resumed = Boolean(resume);
     let cacheDiagnostic: CacheDiagnostic | undefined;

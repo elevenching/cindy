@@ -1191,14 +1191,29 @@ it('offers an old split quote for one event only and keeps the checkpoint within
   expect(f.samples[0]).toMatchObject({ windowCount: 30, floor: 72, anchorChars: f.calls[0]!.length });
 });
 
-it.each([[4100, 20], [5300, 10]])('shrinks a large anchor with %i tokens per message to %i rows', async (length, count) => {
+it.each([[4100, 24], [5300, 18], [12000, 8]])('sends only the largest fitting recent window for %i tokens per message (%i rows)', async (length, count) => {
   const f = await classifier();
   const messages = Array.from({ length: 100 }, (_, i) => ({
     id: 'm' + i, role: 'assistant' as const, position: i + 1, rootIds: [], text: ' a'.repeat(length),
   }));
   await routeAgentBotInput(f.options('now', '继续', { messages }));
+  expect(f.calls).toHaveLength(1);
   expect(f.samples).toMatchObject([{ windowCount: count, floor: 101 - count }]);
   expect(JSON.parse(f.calls[0]!).messageUpdates).toEqual(messages.slice(-count));
+});
+
+it('keeps a reduced window incremental and expands it again on compaction', async () => {
+  const f = await classifier();
+  const messages = Array.from({ length: 31 }, (_, i) => ({
+    id: 'm' + i, role: 'assistant' as const, position: i + 1, rootIds: [], text: ' a'.repeat(12000),
+  }));
+  await routeAgentBotInput(f.options('first', '继续', { messages: messages.slice(0, -1) }));
+  await routeAgentBotInput(f.options('second', '继续', { messages }));
+  expect(JSON.parse(f.calls[1]!)).toMatchObject({ messageUpdates: [messages.at(-1)], removedMessages: [] });
+  const shorter = messages.map(entry => ({ ...entry, text: 'ok' }));
+  await routeAgentBotInput(f.options('third', '继续', { messages: shorter, takeCompaction: () => true }));
+  expect(f.samples).toMatchObject([{ windowCount: 8 }, { windowCount: 8 }, { windowCount: 30 }]);
+  expect(f.calls).toHaveLength(3);
 });
 
 it('reduces busy activity lists and limits compact turn indexes to thirty', async () => {
@@ -1232,6 +1247,15 @@ it('checks a legacy full ledger once and rolls forward without reporting window 
   await routeAgentBotInput(f.options('third', '继续', { messages: messages.filter(message => message.id !== 'm80'), legacyVisibleIds }));
   expect(f.samples[2]).toMatchObject({ resumed: false, generation: 1 });
   expect(legacyVisibleIds).toHaveBeenCalledOnce();
+});
+
+it('keeps the current request when even the newest history entry exceeds the budget', async () => {
+  const f = await classifier();
+  const messages = [{ id: 'big', role: 'assistant' as const, position: 1, rootIds: [], text: ' a'.repeat(100_001) }];
+  await routeAgentBotInput(f.options('now', '继续', { messages }));
+  expect(f.calls).toHaveLength(1);
+  expect(JSON.parse(f.calls[0]!).messageUpdates).toEqual([]);
+  expect(f.samples).toMatchObject([{ windowCount: 0 }]);
 });
 
 it('never submits an oversized event even with no history to drop', async () => {

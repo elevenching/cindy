@@ -2,8 +2,8 @@ import { isWithinTokenLimit } from 'gpt-tokenizer/encoding/o200k_base';
 import type { AgentBotRoutingMessage } from './agentBotDuplex.js';
 
 export const routingWindowEnabled = true;
-export const routingWindowSizes = [30, 20, 10, 1, 0] as const;
-export const routingHistoryLimit = routingWindowSizes[0] + 8;
+export const routingWindowLimit = 30;
+export const routingHistoryLimit = routingWindowLimit + 8;
 const tokenLimit = 100_000;
 
 export function withinAnchorBudget(payload: string) {
