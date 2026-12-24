@@ -38,6 +38,11 @@ export function classifyCloseoutExecutionResult(input: CloseoutExecutionClassifi
   return { ...input.entry, state: input.removed ? 'recycled' : input.status === 'archived' ? 'archived' : 'retained' };
 }
 
+export function retainedWorktreeResult(item: AgentBotCloseoutItem, checked?: CloseoutWorktreeInspection): AgentBotCloseoutItem {
+  if (item.state !== 'pending' || item.reason !== 'recycle') return item;
+  return { ...item, state: checked?.status === 'clean_merged' ? 'retained' : 'pending', reason: 'files' };
+}
+
 export function reconcileCloseoutItemsAfterArchive(
   items: readonly AgentBotCloseoutItem[],
   archivedSessionIds: ReadonlySet<string>,
@@ -47,6 +52,7 @@ export function reconcileCloseoutItemsAfterArchive(
     if (entry.resource || entry.state !== 'retained' || entry.reason === 'protected' || !archivedSessionIds.has(entry.sessionId)) {
       return entry;
     }
+    if (entry.reason === 'files' || entry.reason === 'unmerged') return { ...entry, state: 'archived' };
     const { reason: _reason, ...rest } = entry;
     return { ...rest, state: 'archived' };
   });

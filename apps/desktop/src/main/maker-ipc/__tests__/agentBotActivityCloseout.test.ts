@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import type { AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../../shared/agentBotActivities.js';
 import {
   AgentBotCloseoutBlocked,
+  retainedWorktreeResult,
   buildAgentBotCloseoutContinuationPrompt,
   classifyCloseoutExecutionResult,
   closeoutCoreRulesFromSkill,
@@ -286,4 +287,17 @@ it('updates retained execution items to archived after archival while keeping pr
     { sessionId: 'normal', resource: 'temporary', title: 'Normal temp', state: 'recycled' },
   ]);
   expect(reconcileCloseoutItemsAfterArchive(items, new Set())).toEqual(items);
+});
+
+it('keeps ignored evidence after a second clean merged check and archives the session independently', () => {
+  const item: AgentBotCloseoutItem = { sessionId: 'dev', title: 'Verification', state: 'pending', reason: 'recycle' };
+  const base = { branch: 'cindy/example', sourceBranch: 'main' };
+  const retained = retainedWorktreeResult(item, { ...base, status: 'clean_merged' });
+  expect(retained).toMatchObject({ state: 'retained', reason: 'files' });
+  expect(reconcileCloseoutItemsAfterArchive([retained], new Set(['dev']))).toMatchObject([{ state: 'archived', reason: 'files' }]);
+  for (const status of ['dirty_files', 'unmerged_branch', 'unverified', 'removed'] as const) {
+    expect(retainedWorktreeResult(item, { ...base, status }).state).toBe('pending');
+  }
+  expect(retainedWorktreeResult(item).state).toBe('pending');
+  expect(retainedWorktreeResult({ ...item, reason: 'busy' }, { ...base, status: 'clean_merged' }).reason).toBe('busy');
 });
