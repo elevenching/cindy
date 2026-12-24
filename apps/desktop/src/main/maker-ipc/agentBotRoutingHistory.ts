@@ -73,6 +73,7 @@ type Checkpoint = {
   visibleInputIds?: string[];
   settledBatch?: SettledDecision[];
   participantIndex?: string;
+  archiveIndex?: { all: string; prefix: string; lastId?: string };
   toolIndex?: ToolIndex;
   offeredCore?: Record<string, string>;
   offeredTurns?: Record<string, string>;
@@ -1061,7 +1062,12 @@ async function routeWindow(
   const missing = (id: string) => !Object.hasOwn(offeredMessages, id) && !visibleInputIds?.includes(id)
     && (legacyIds ? !legacyIds.has(id) : windowFrom === undefined || (state.positions?.[id] ?? Infinity) >= windowFrom);
   const offeredMessages = Object.fromEntries(offeredHistory.map(message => [message.id, digest(message)]));
-  const participantIndex = digest([options.participantModels, options.archived]);
+  const participantIndex = digest([options.participantModels]);
+  const archived = options.goalReview ? undefined : options.archived;
+  const currentArchive = archived && {
+    all: digest(archived), prefix: digest(archived.slice(0, -1)), lastId: archived.at(-1)?.id,
+  };
+  let archiveIndex = state.archiveIndex;
   const offered = Object.fromEntries(allOpenActivities.map(activity => [activity.id, digest(activitySkeleton(activity, allOpenActivities.length))]));
   const offeredCore = Object.fromEntries(allOpenActivities.map(activity => [activity.id, digest({ id: activity.id, kind: activity.kind, goal: activity.goal })]));
   const fields = Object.fromEntries(allOpenActivities.map(activity => [activity.id,
@@ -1091,7 +1097,7 @@ async function routeWindow(
     await writeAtomicJsonFile(file, JSON.stringify({
       version: 1, instructionSlot: 'system', resume, nativeKey, modelIdentity: options.modelIdentity,
       generation, fields, watermarks, recentText, visibleInputIds, windowFrom, positions,
-      windowSize: routingWindowEnabled ? size : undefined, participantIndex, instructionHash: routingInstructionHash,
+      windowSize: routingWindowEnabled ? size : undefined, participantIndex, archiveIndex, instructionHash: routingInstructionHash,
       offered, offeredCore, offeredTurns, offeredMessages, toolIndex, ...next,
     }), { mode: 0o600 });
   };
@@ -1136,6 +1142,11 @@ async function routeWindow(
       ? createBufferForEvent(options, events[0]!)
       : undefined;
     const fullAnchor = !resume || reanchoring;
+    const priorArchive = fullAnchor ? undefined : state.archiveIndex;
+    archiveIndex = currentArchive ?? priorArchive;
+    const archiveChanged = currentArchive && priorArchive?.all !== currentArchive.all;
+    const rollover = archiveChanged && archived && archived.length >= 3 && priorArchive?.lastId
+      && priorArchive.prefix === digest(archived.slice(1)) && !archived.some(item => item.id === priorArchive.lastId);
     if (routingWindowEnabled && !fullAnchor && !repair && state.windowSize && size > state.windowSize
       && indexedMessages.length > state.windowSize) throw new AnchorOverflow();
     const updated: ReturnType<typeof activitySkeleton>[] = [];
@@ -1191,9 +1202,10 @@ async function routeWindow(
       updated,
       ...(eventRules.length && { eventRules }),
       ...(tools && Object.keys(tools.payload).length && { sessionTools: tools.payload }),
-      ...((fullAnchor || state.participantIndex !== participantIndex) && {
-        participantModels: options.participantModels, restorableActivities: options.archived,
-      }),
+      ...((fullAnchor || state.participantIndex !== participantIndex) && { participantModels: options.participantModels }),
+      ...(rollover
+        ? { restorableActivitiesDelta: { removeId: priorArchive.lastId, prepend: archived[0] } }
+        : archiveChanged && { restorableActivities: archived }),
       ...(activityEvents.length > 0 && { activityEvents }),
       removed,
       ...(reanchoring && { reanchoredAfterCompaction: true }),

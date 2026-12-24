@@ -1802,3 +1802,40 @@ it('opens a fresh discriminator with a full anchor when the selected model canno
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it('preserves the archive across private reviews and sends a delta only for an exact rollover', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-archive-'));
+  const sends: string[] = [];
+  let review = false;
+  const open = async ({ resume }: { resume?: string }, host: HostToolRun) => ({
+    id: 'archive-session', resumed: Boolean(resume), close: async () => {},
+    async call(_method: string, input: Record<string, unknown>) {
+      sends.push((input.parts as { text: string }[])[0]!.text);
+      host.emit({ type: 'text', data: review ? actionsBlock([{ tool: 'submit_review', review: 'ok' }]) : 'OK' });
+      host.emit({ type: 'turn_end', data: { status: 'completed' } });
+    },
+  });
+  const send = async (names: string[], compacted = false) => {
+    await routeAgentBotInput({
+      directory, open, scope: ['archive'], signal: new AbortController().signal, assertCurrent: async () => {},
+      activities: [], input: { clientId: String(sends.length), text: 'check' },
+      archived: names.map(title => ({ id: title[0]!, title })), takeCompaction: () => compacted,
+      ...(review && { goalReview: { rootId: 'goal', instructions: 'review' } }),
+    });
+    return JSON.parse(sends.at(-1)!);
+  };
+  try {
+    expect((await send(['c', 'b', 'a'])).restorableActivities).toHaveLength(3);
+    review = true;
+    expect(await send([])).not.toHaveProperty('restorableActivities');
+    review = false;
+    const next = await send(['d', 'c', 'b']);
+    expect(next.restorableActivitiesDelta).toEqual({ removeId: 'a', prepend: { id: 'd', title: 'd' } });
+    expect(next).not.toHaveProperty('restorableActivities');
+    expect((await send(['e', 'd', 'changed'])).restorableActivities).toHaveLength(3);
+    expect((await send(['f', 'e', 'd'], true)).restorableActivities).toHaveLength(3);
+    expect((await send([])).restorableActivities).toEqual([]);
+  } finally {
+    await rm(directory, { force: true, recursive: true });
+  }
+});
