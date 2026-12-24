@@ -19,10 +19,10 @@ Cindy 是面向大众用户的开源 AI 助手，追求极致体验：用户面�
 ## 不可约简的安全红线与协作边界
 
 - 先查 `git status`，不覆盖用户改动；先读代码与测试再动手。
-- 手建 worktree 放主检出 `.cindy-worktrees/`。
+- [手建 worktree](docs/dev-rules/development-workflow.md) 放主检出 `.cindy-worktrees/`。
 - 凭证、令牌、授权文件与私钥严禁写入仓库或日志；异常转换与敏感诊断见[工程约定](docs/dev-rules/engineering-conventions.md)。
-- 未经用户明确授权，不执行删除数据、覆盖改动、push、发布或合并。
+- 未经用户明确授权，不删除数据、覆盖改动或发布。
 - 改高风险面先说明风险或确认：系统提示词、`cindy-updater`/下载器、跨端 wire 协议、SQLite schema/migration、存量插件兼容（漏迁移 = P0）、Pi 原生非退化、日志脱敏白名单。
 - 源码与测试零普通注释，靠命名与测试自证，仅留机器/CI 指令（`check:engineering-guards`）。
 - 全仓禁「主人」「主仆」「仆人」及 `master`/`your owner`；用 `user`/用户或姓名（`check:brand-terminology`）。
-- 个人仓默认集成 `dev` 并同步 `origin/dev`，详见[开发工作流](docs/dev-rules/development-workflow.md)；每个 commit 带 DCO（`git commit -s`），如实报告未验证项与既有失败。
+- 集成、推送与收尾按 `task-finish` 和 [`cindy-delivery-closeout`](skills/cindy-delivery-closeout/SKILL.md) 执行。每个提交签署 DCO（`git commit -s`），如实报告未验证项与既有失败。
