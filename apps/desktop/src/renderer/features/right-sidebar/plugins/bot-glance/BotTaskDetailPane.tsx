@@ -108,6 +108,7 @@ function BotTaskDetailSnoozeButton({
 
 export interface BotTaskDetailPaneProps {
   isAgentBot?: boolean;
+  backLabelOverride?: string;
   goal?: { title: string; open(): void };
   rootSessionId: string;
   bot: BotChatIdentity;
@@ -140,6 +141,7 @@ function workdirBasename(path: string | null | undefined): string | null {
 export function BotTaskDetailPane({
   goal,
   isAgentBot,
+  backLabelOverride,
   rootSessionId,
   bot,
   selectedTaskId,
@@ -449,7 +451,7 @@ export function BotTaskDetailPane({
   );
   const canCompleteOrRestore = Boolean(taskItem?.session && canToggleTaskArchive(taskItem.session));
   const isArchivedTask = taskItem?.session.status === 'archived';
-  const backLabel = t(isAgentBot ? 'sharedTask.returnToTasks' : 'rightSidebar.backgroundTasks.back');
+  const backLabel = backLabelOverride ?? t(isAgentBot ? 'sharedTask.returnToTasks' : 'rightSidebar.backgroundTasks.back');
   const completeOrRestoreLabel = isArchivedTask
     ? t('ccAgent.sidebar.inbox.restore')
     : t('ccAgent.sidebar.inbox.complete');
@@ -783,6 +785,7 @@ export function BotTaskDetailPane({
           <CCAgentSessionView
             key={selectedTaskId}
             sessionIdProp={selectedTaskId}
+            readOnly={isAgentBot && isArchivedTask}
             sessionSnapshotProp={taskItem?.session ?? null}
             compact
             compactToolbar

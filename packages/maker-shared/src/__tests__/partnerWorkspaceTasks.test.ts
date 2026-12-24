@@ -182,6 +182,7 @@ describe('partnerWorkspaceTasks', () => {
     const summary = classifyPartnerTaskList(entries, NOW, { historyLimit: 1 });
     expect(summary.inbox.map((item) => item.session.id)).toEqual(['s-proj-unread']);
     expect(summary.archived.map((item) => item.session.id)).toEqual(['s-old-2']);
+    expect(summary.archivedCount).toBe(2);
     expect(summary.unreadDoneCount).toBe(1);
     expect(summary.unreadDoneKeys).toEqual([JSON.stringify(['mac-a', 's-proj-unread', NOW - 4000])]);
     expect(partnerSessionIdentityKey({ id: 's1', deviceLinkDeviceId: 'mac-a' })).toBe('mac-a:s1');

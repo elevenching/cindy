@@ -16757,6 +16757,88 @@
           "PERMISSION_DENIED": "当前场景不允许执行该操作",
           "TOOL_UNAVAILABLE": "该动作当前不可用"
         }
+      },
+      "searchPlaceholder": "搜索目标、项目或预期结果",
+      "taskSearchPlaceholder": "搜索任务、目标或项目",
+      "noTaskMatch": "没有匹配的任务",
+      "hasNewProgress": "有新进展",
+      "footerHint": "有新进展 · 点击目标查看详情",
+      "totalGoals_other": "共 {{count}} 个目标",
+      "activeSummary_other": "活跃 {{count}}",
+      "previewExecutionTasks_other": "查看 {{count}} 项执行任务",
+      "closeTaskPreview": "关闭任务列表",
+      "closeDetail": "关闭目标详情",
+      "detailTitle": "目标详情",
+      "taskConversationTab": "任务对话",
+      "closeTaskTab": "关闭任务对话",
+      "backToGoalList": "返回目标列表",
+      "backToGoalDetail": "返回目标详情",
+      "backToTaskList": "返回任务列表",
+      "archivedSliceHint": "已展示最近 {{shown}} 条，共 {{total}} 条已归档任务",
+      "columns": {
+        "goalAndProgress": "目标 / 最新进展",
+        "project": "项目",
+        "status": "状态",
+        "updated": "最近更新",
+        "action": "操作"
+      },
+      "filters": {
+        "all": "全部",
+        "active": "全部活跃",
+        "exception": "异常",
+        "delivered": "已交付",
+        "unassigned": "未关联",
+        "stateLabel": "目标状态筛选",
+        "clear": "清除筛选"
+      },
+      "taskQueues": {
+        "open": "未结束",
+        "done": "已完成",
+        "archived": "已归档"
+      },
+      "statusLabels": {
+        "waiting": "需我处理",
+        "paused": "已暂停",
+        "running": "进行中",
+        "reviewing": "复核中",
+        "retrying": "自动重试",
+        "pendingDelivery": "待交付",
+        "blocked": "收尾受阻",
+        "dispatchFailed": "派发失败",
+        "completed": "已交付"
+      },
+      "statusHints": {
+        "waiting": "等待你在主聊确认后继续推进。",
+        "paused": "已暂停。如需继续，可在主聊回复并说明恢复。",
+        "running": "正在推进，收到新结果后会自动更新。",
+        "reviewing": "正在复核已有结果与交付条件。",
+        "retrying": "遇到临时中断，正在按原路径重试。",
+        "pendingDelivery": "正在执行收尾或归档，完成后自动更新。",
+        "blocked": "还有收尾事项未通过核实，工作现场已保留。可重试收尾，或在主聊补充说明。",
+        "dispatchFailed": "本轮请求未能完成派发。可在主聊重新说明要求。",
+        "executionFailed": "执行未完成，工作现场仍保留。可在主聊继续处理或查看当前任务。",
+        "completedIdleReview": "现场仍保留。最近一次相关活动满 24 小时后复核，安全检查通过再归档。",
+        "completedClosed": "已完成交付与收尾核实。",
+        "archived": "历史记录及交付文件均已保留。"
+      },
+      "actions": {
+        "newGoal": "新建目标",
+        "supplementShort": "补充",
+        "confirmInMain": "去主聊确认",
+        "resumeInMain": "在主聊恢复",
+        "handleInMain": "去主聊处理",
+        "viewResult": "查看成果",
+        "openCurrentTask": "打开当前任务"
+      },
+      "deliverySteps": {
+        "title": "交付与收尾",
+        "tasksEnded": "执行任务结束",
+        "dispatched": "已派发执行",
+        "projectDelivery": "项目交付",
+        "verifyAndArchive": "核实与归档",
+        "delivered": "已交付",
+        "idleReview": "静置复核",
+        "archived": "已归档"
       }
     },
     "configSync": {

@@ -32,9 +32,10 @@ import { clearAgentBotActivityTargetForRoot, setAgentBotActivityTarget } from '.
 import { formatTopicTabTitle, type DmThreadTabState } from './botGroupSidebarSession';
 import { useAgentBotActivities } from './useAgentBotActivities';
 
-export function AgentBotActivityProcess({ state, ctx, active = true, shellVisible = true, onSelectGoal, onSelectTask }: TabKindBodyProps<DmThreadTabState> & {
+export function AgentBotActivityProcess({ state, ctx, active = true, shellVisible = true, onSelectGoal, onSelectTask, onClose }: TabKindBodyProps<DmThreadTabState> & {
   onSelectGoal?: (id: string | null) => void;
   onSelectTask?: (id: string) => void;
+  onClose?: () => void;
 }) {
   const { t } = useTranslation();
   const visible = active && shellVisible;
@@ -207,13 +208,17 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
         })}
         onViewAll={showGoals} />}
       onBack={() => conversationOpen ? setConversationOpen(false) : showGoals()}
+      onClose={onClose}
       onAction={action => void activityActions.change(activity, action)} onSupplement={supplement}
       onOpenSource={() => openMainMessage(activity.sourceClientId, originalMessage)}
       onOpenResult={openResult}
       onConversation={conversationOpen ? undefined : () => setConversationOpen(true)} />
     {!conversationOpen ? <AgentBotGoalDetails activity={activity} messages={conversation} sessionId={state.rootSessionId}
       loadingMore={loadingMore} loadMore={loadMore} renderSession={renderExecutionRow}
-      onOpenSession={openTask} onOpenResult={openResult}
+      onOpenSession={openTask} onOpenResult={result ? openResult : undefined}
+      onAction={action => void activityActions.change(activity, action)}
+      onSupplement={activity.canSupplement ? supplement : undefined}
+      actionPending={activityActions.pending === activity.rootId || activity.closeoutInProgress}
       onConversation={() => setConversationOpen(true)}
       onOpenMessage={openMainMessage} /> : <div className="min-h-0 flex-1">
       {activity.sessionId ? (

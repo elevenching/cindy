@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentBotActivityItem, AgentBotActivityQuery } from '../../../../shared/agentBotActivities';
 
@@ -10,7 +10,14 @@ const h = vi.hoisted(() => ({
 
 vi.mock('react-i18next', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react-i18next')>();
-  return { ...actual, useTranslation: () => ({ t: (key: string) => key }) };
+  return {
+    ...actual,
+    useTranslation: () => ({
+      t: (key: string, options?: Record<string, unknown>) =>
+        options && 'count' in options ? `${key}:${String(options.count)}` : key,
+      i18n: { resolvedLanguage: 'zh-CN', language: 'zh-CN' },
+    }),
+  };
 });
 vi.mock('@/hooks/useWindowVisible', () => ({
   useWindowShown: () => true,
@@ -20,23 +27,97 @@ vi.mock('@/hooks/useWindowVisible', () => ({
 const { AgentBotActivityListPage } = await import('../AgentBotActivityListPage');
 
 const active: AgentBotActivityItem[] = [
-  { rootId: 'running', title: 'Running activity', state: 'running', sessionId: 'lane-1', updatedAt: 5,
-    canSupplement: true, projects: [] },
-  { rootId: 'waiting', title: 'Waiting activity', state: 'waiting', sessionId: 'lane-2', updatedAt: 4,
-    canSupplement: true, projects: [{ id: 'p1', title: 'Task one', phase: 'waiting', sessionId: 'task-1',
-      progress: null, workbenchUrl: null, revision: 1 }] },
-  { rootId: 'done', title: 'Done activity', state: 'completed', sessionId: null, updatedAt: 3,
-    canSupplement: true, projects: [] },
+  {
+    rootId: 'running',
+    title: 'Running activity',
+    state: 'running',
+    sessionId: 'lane-1',
+    updatedAt: 5,
+    canSupplement: true,
+    projects: [
+      { id: 'p-r1', title: 'Compare deps', phase: 'working', sessionId: 'task-r1', progress: 'Running checks', workbenchUrl: null, projectPath: '/work/cindy', projectName: 'Cindy', revision: 1 },
+      { id: 'p-r2', title: 'Initial diff', phase: 'completed', sessionId: 'task-r2', progress: null, workbenchUrl: null, projectPath: '/work/cindy', projectName: 'Cindy', revision: 1 },
+    ],
+  },
+  {
+    rootId: 'waiting',
+    title: 'Waiting activity',
+    state: 'waiting',
+    sessionId: 'lane-2',
+    updatedAt: 4,
+    canSupplement: true,
+    projects: [
+      { id: 'p-w1', title: 'Task one', phase: 'waiting', sessionId: 'task-1', progress: null, workbenchUrl: null, projectPath: '/work/buildr', projectName: 'Buildr', revision: 1 },
+    ],
+  },
+  {
+    rootId: 'paused',
+    title: 'Paused activity',
+    state: 'waiting',
+    followUp: { anchor: 'a-1', revision: 1, state: 'paused' },
+    sessionId: null,
+    updatedAt: 3,
+    canSupplement: true,
+    projects: [],
+  },
+  {
+    rootId: 'blocked',
+    title: 'Blocked closeout goal',
+    state: 'completed',
+    sessionId: null,
+    updatedAt: 6,
+    canSupplement: true,
+    projects: [
+      { id: 'p-b1', title: 'Fix stats', phase: 'completed', sessionId: 'task-b1', progress: null, workbenchUrl: null, projectPath: '/work/cindy', projectName: 'Cindy', revision: 1 },
+    ],
+    closeout: {
+      id: 'c-1', updatedAt: 6, inputRevision: '1:1', phase: 'pending',
+      items: [{ sessionId: 'task-b1', title: 'Fix stats', state: 'pending', reason: 'unmerged' }],
+    },
+  },
+  {
+    rootId: 'lost',
+    title: 'Dispatch failed goal',
+    state: 'failed',
+    failureReason: 'dispatch unavailable',
+    sessionId: null,
+    updatedAt: 7,
+    canSupplement: true,
+    projects: [],
+  },
+  {
+    rootId: 'done',
+    title: 'Done activity',
+    state: 'completed',
+    sessionId: null,
+    updatedAt: 2,
+    canSupplement: true,
+    projects: [],
+  },
 ];
+
 const archived: AgentBotActivityItem[] = [
-  { rootId: 'old', title: 'Archived activity', state: 'completed', sessionId: null, updatedAt: 2,
-    archivedAt: 6, canSupplement: true, projects: [] },
+  {
+    rootId: 'old',
+    title: 'Archived activity',
+    state: 'completed',
+    sessionId: null,
+    updatedAt: 1,
+    archivedAt: 8,
+    canSupplement: true,
+    projects: [],
+  },
 ];
 
 function activityList(count: number): AgentBotActivityItem[] {
   return Array.from({ length: count }, (_, index) => ({
-    rootId: `done-${index}`, title: `Done activity ${index}`, state: 'completed' as const,
-    sessionId: null, updatedAt: index + 10, canSupplement: true, projects: [],
+    rootId: `run-${index}`,
+    title: `Running activity ${index}`,
+    state: 'running' as const,
+    sessionId: null,
+    updatedAt: index + 10,
+    canSupplement: true,
+    projects: [],
   }));
 }
 
@@ -57,72 +138,118 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.clearAllMocks();
 });
 
 describe('AgentBotActivityListPage', () => {
-  it('groups activities by state in task-page sections and opens the selected activity', async () => {
-    const open = vi.fn();
-    render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={open} />);
-    await screen.findByText('Waiting activity');
-    const rows = screen.getAllByTestId('agent-activity-list-row');
-    expect(rows.map(row => row.getAttribute('data-agent-activity-state'))).toEqual(['waiting', 'running', 'completed']);
-    expect(screen.getByTestId('agent-activity-section-waiting').textContent).toContain('bots.activity.needsMe');
-    expect(screen.getByTestId('agent-activity-section-active').textContent).toContain('bots.workspace.inProgress');
-    expect(screen.getByTestId('agent-activity-section-completed').textContent).toContain('bots.workspace.done');
-    expect(screen.getByText('bots.activity.executionSessionCount')).toBeTruthy();
-    fireEvent.click(screen.getByText('Running activity'));
-    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rootId: 'running' }));
-  });
-
-  it('keeps long sections collapsed to the first five activities', async () => {
-    h.list.mockImplementation(async (query) => query.archived ? [] : activityList(8));
+  it('shows active filter counts consistent with waiting, progress, and exception buckets', async () => {
     render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={vi.fn()} />);
-    await screen.findByText('Done activity 7');
-    expect(screen.getAllByTestId('agent-activity-list-row')).toHaveLength(5);
-    fireEvent.click(screen.getByText('bots.workspace.showMoreCount'));
-    expect(screen.getAllByTestId('agent-activity-list-row')).toHaveLength(8);
-    expect(screen.getByText('bots.glance.showLess')).toBeTruthy();
+    await screen.findByText('Running activity');
+    expect(screen.getByTestId('agent-activity-filter-active').textContent).toContain('5');
+    expect(screen.getByTestId('agent-activity-filter-waiting').textContent).toContain('2');
+    expect(screen.getByTestId('agent-activity-filter-progress').textContent).toContain('1');
+    expect(screen.getByTestId('agent-activity-filter-exception').textContent).toContain('2');
+    expect(screen.getByTestId('agent-activity-filter-delivered').textContent).toContain('1');
+    expect(screen.getByTestId('agent-activity-filter-archived').textContent).toContain('1');
+
+    fireEvent.click(screen.getByTestId('agent-activity-filter-exception'));
+    const exceptionRows = screen.getAllByTestId('agent-activity-list-row');
+    expect(exceptionRows.map(row => row.getAttribute('data-agent-activity-kind'))).toEqual(['dispatch_failed', 'blocked']);
+
+    fireEvent.click(screen.getByTestId('agent-activity-filter-delivered'));
+    expect(screen.getAllByTestId('agent-activity-list-row')).toHaveLength(1);
+    expect(screen.getByText('Done activity')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('agent-activity-filter-archived'));
+    expect(screen.getByText('Archived activity')).toBeTruthy();
   });
 
-  it('keeps archived activities behind the archive history and opens them', async () => {
-    const open = vi.fn();
-    render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={open} />);
-    await screen.findByText('Waiting activity');
-    expect(screen.queryByText('Archived activity')).toBeNull();
-    fireEvent.click(screen.getByText('bots.activity.archiveHistory'));
-    const archivedRow = await screen.findByText('Archived activity');
-    expect(screen.getAllByTestId('agent-activity-list-row')).toHaveLength(4);
-    fireEvent.click(archivedRow);
-    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rootId: 'old', archivedAt: 6 }));
-  });
-
-  it('filters goals by both project and title without rendering descriptions', async () => {
-    const project = { ...active[1]!.projects[0]!, projectPath: '/work/cindy', projectName: 'Cindy' };
-    h.list.mockImplementation(async query => query.archived ? [] : [active[0]!, {
-      ...active[1]!, projects: [project], description: 'Private summary',
-    }]);
+  it('filters goals by project chips including unassigned and by search query', async () => {
     render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={vi.fn()} />);
-    fireEvent.change(await screen.findByRole('combobox'), { target: { value: '/work/cindy' } });
+    await screen.findByText('Running activity');
+    const chips = screen.getByTestId('agent-activity-project-filters');
+    fireEvent.click(within(chips).getByText('Buildr'));
     expect(screen.getByText('Waiting activity')).toBeTruthy();
     expect(screen.queryByText('Running activity')).toBeNull();
-    expect(screen.queryByText('Private summary')).toBeNull();
+
+    fireEvent.click(within(chips).getByText('bots.activity.filters.unassigned'));
+    expect(screen.getByText('Paused activity')).toBeTruthy();
+    expect(screen.getByText('Dispatch failed goal')).toBeTruthy();
+
     fireEvent.change(screen.getByLabelText('bots.activity.search'), { target: { value: 'running' } });
     expect(screen.getByText('bots.activity.noMatch')).toBeTruthy();
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } });
+    fireEvent.click(screen.getByText('bots.activity.filters.clear'));
     expect(screen.getByText('Running activity')).toBeTruthy();
   });
 
-  it('shows the localized failure reason on a failed activity row', async () => {
-    h.list.mockImplementation(async (query) => query.archived ? [] : [{
-      rootId: 'failed', title: 'Failed activity', state: 'failed', sessionId: 'lane-1', updatedAt: 5,
-      canSupplement: true, projects: [],
-      failureReason: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable',
-    }]);
+  it('opens the task preview on hover, stays open when entering popover, pins on click, and launches task', async () => {
+    const openTask = vi.fn();
+    render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={vi.fn()} onOpenTask={openTask} />);
+    await screen.findByText('Running activity');
+    vi.useFakeTimers();
+
+    const row = screen.getByText('Running activity').closest('[data-testid="agent-activity-list-row"]')!;
+    const countBtn = within(row as HTMLElement).getByTestId('agent-activity-task-count');
+
+    fireEvent.pointerEnter(countBtn, { pointerType: 'mouse' });
+    const peek = screen.getByTestId('agent-bot-goal-task-peek');
+    expect(peek.getAttribute('data-pinned')).toBe('false');
+    expect(within(peek).getAllByTestId('agent-bot-goal-task-peek-row')).toHaveLength(2);
+
+    fireEvent.pointerLeave(countBtn);
+    vi.advanceTimersByTime(100);
+    fireEvent.pointerEnter(peek);
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(screen.getByTestId('agent-bot-goal-task-peek')).toBeTruthy();
+
+    fireEvent.click(countBtn);
+    expect(screen.getByTestId('agent-bot-goal-task-peek').getAttribute('data-pinned')).toBe('true');
+    fireEvent.pointerLeave(peek);
+    act(() => { vi.advanceTimersByTime(400); });
+    expect(screen.getByTestId('agent-bot-goal-task-peek')).toBeTruthy();
+
+    fireEvent.click(within(peek).getAllByTestId('agent-bot-goal-task-peek-row')[0]!);
+    expect(openTask).toHaveBeenCalledExactlyOnceWith('task-r1', expect.objectContaining({ rootId: 'running' }));
+    expect(screen.queryByTestId('agent-bot-goal-task-peek')).toBeNull();
+
+    fireEvent.click(countBtn);
+    expect(screen.getByTestId('agent-bot-goal-task-peek')).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('agent-bot-goal-task-peek')).toBeNull();
+  });
+
+  it('triggers supplement and new goal callbacks without opening the drawer on supplement click', async () => {
+    const open = vi.fn();
+    const supplement = vi.fn();
+    const newGoal = vi.fn();
+    render(
+      <AgentBotActivityListPage
+        botId="bot-1"
+        sessionId="main"
+        enabled
+        onOpen={open}
+        onSupplement={supplement}
+        onNewGoal={newGoal}
+      />,
+    );
+    await screen.findByText('Running activity');
+    const row = screen.getByText('Running activity').closest('[data-testid="agent-activity-list-row"]')!;
+    fireEvent.click(within(row as HTMLElement).getByTestId('agent-activity-supplement'));
+    expect(supplement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rootId: 'running' }));
+    expect(open).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('agent-activity-new-goal'));
+    expect(newGoal).toHaveBeenCalledOnce();
+  });
+
+  it('shows load more when pagination has more goals and labels counts with plus', async () => {
+    h.list.mockImplementation(async (query) => query.archived ? [] : activityList(40));
     render(<AgentBotActivityListPage botId="bot-1" sessionId="main" enabled onOpen={vi.fn()} />);
-    const row = await screen.findByTestId('agent-activity-list-row');
-    expect(row.textContent).toContain('chat.subscriptionAccountError.unavailable');
+    await screen.findByText('Running activity 39');
+    expect(screen.getByTestId('agent-activity-filter-active').textContent).toContain('40+');
+    expect(screen.getByText('bots.glance.showMore')).toBeTruthy();
   });
 
   it('shows a retry entry when the activity query fails', async () => {

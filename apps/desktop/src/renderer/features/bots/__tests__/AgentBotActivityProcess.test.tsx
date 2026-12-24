@@ -759,7 +759,7 @@ describe('AgentBotActivityProcess', () => {
     }];
 
     const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
-    expect(screen.getByTestId('agent-bot-activity-header').textContent).toContain('bots.activity.phase.completed');
+    expect(screen.getByTestId('agent-bot-activity-header').textContent).toContain('bots.activity.statusLabels.completed');
     expect(await screen.findByText('Build feature')).toBeTruthy();
     openGoalTab('tasks');
     expect(screen.getByRole('region', { name: 'bots.activity.relatedTasks' })).toBeTruthy();

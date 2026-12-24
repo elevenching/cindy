@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Check, ChevronRight } from 'lucide-react';
+import { Check, ChevronRight, Circle, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
@@ -7,12 +7,21 @@ import { UnderlineTabs, type UnderlineTabItem } from '@/components/ui/underline-
 import { openExternalFileInSidebarFileBrowser } from '@/features/right-sidebar/lib/openInSidebarFileBrowser';
 import { toast } from '@/lib/toast';
 import type { ChatMessage } from '@/lib/makerChatStore';
-import type { AgentBotActivityItem } from '../../../shared/agentBotActivities';
+import { cn } from '@/lib/utils';
+import type { AgentBotActivityArchiveRequest, AgentBotActivityItem } from '../../../shared/agentBotActivities';
 import type { BuddyActivityView } from '../../../shared/buddyActivity';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import { AgentBotGoalMaterials } from './AgentBotGoalMaterials';
 import { AgentBotGoalProgress, type OpenGoalMessage } from './AgentBotGoalProgress';
 import { AgentBotGoalTasks } from './AgentBotGoalTasks';
+import {
+  buildGoalDeliverySteps,
+  currentGoalTask,
+  goalPrimaryActionLabelKey,
+  goalStatusExplanationKey,
+  resolveGoalPrimaryAction,
+  resolveGoalStatusKind,
+} from './agentBotGoalPresentation';
 import { executionProjectLabel } from './ExecutionPicker';
 import {
   buildGoalProgressEntries,
@@ -55,6 +64,9 @@ export function AgentBotGoalDetails({
   onOpenSession,
   onOpenResult,
   onConversation,
+  onAction,
+  onSupplement,
+  actionPending,
   renderSession,
   loadingMore,
   loadMore,
@@ -66,6 +78,9 @@ export function AgentBotGoalDetails({
   onOpenSession(sessionId: string): void;
   onOpenResult?: () => void;
   onConversation?: () => void;
+  onAction?: (action: AgentBotActivityArchiveRequest['action']) => void;
+  onSupplement?: () => void;
+  actionPending?: boolean;
   renderSession(project: BuddyActivityView): ReactNode;
   loadingMore: boolean;
   loadMore(): Promise<boolean>;
@@ -206,6 +221,26 @@ export function AgentBotGoalDetails({
   ];
   const previewTasks = tasks.slice(0, 2);
   const previewMaterials = materials.slice(0, 4);
+  const statusKind = resolveGoalStatusKind(activity);
+  const primaryAction = resolveGoalPrimaryAction(activity);
+  const activeTask = currentGoalTask(activity);
+  const deliverySteps = buildGoalDeliverySteps(activity);
+  const isAlertCallout = statusKind === 'waiting' || statusKind === 'blocked' || statusKind === 'dispatch_failed' || statusKind === 'execution_failed';
+  const showPrimaryAction = Boolean(
+    (primaryAction === 'retry_closeout' && onAction && activity.canSupplement)
+    || (primaryAction === 'restore' && onAction)
+    || ((primaryAction === 'confirm_in_main' || primaryAction === 'resume_in_main' || primaryAction === 'handle_in_main') && onSupplement)
+    || (primaryAction === 'open_task' && activeTask?.sessionId)
+    || (primaryAction === 'view_result' && (latestResult || onOpenResult)),
+  );
+  const runPrimaryAction = () => {
+    if (primaryAction === 'retry_closeout') onAction?.('closeout');
+    else if (primaryAction === 'restore') onAction?.('restore');
+    else if (primaryAction === 'confirm_in_main' || primaryAction === 'resume_in_main' || primaryAction === 'handle_in_main') onSupplement?.();
+    else if (primaryAction === 'view_result') openLatestResult();
+    else if (activeTask?.sessionId) onOpenSession(activeTask.sessionId);
+  };
+  const showCallout = statusKind !== 'running' || Boolean(onAction || onSupplement);
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-bot-goal-details">
       <UnderlineTabs
@@ -224,6 +259,31 @@ export function AgentBotGoalDetails({
             data-testid="agent-bot-goal-overview"
             className="space-y-4"
           >
+            {showCallout && (onAction || onSupplement) && (
+              <section
+                data-testid="agent-bot-goal-status-callout"
+                data-goal-status-kind={statusKind}
+                className={cn(
+                  'rounded-xl border p-3',
+                  isAlertCallout
+                    ? statusKind === 'waiting'
+                      ? 'border-[color-mix(in_srgb,var(--warning-accent)_35%,transparent)] bg-[color-mix(in_srgb,var(--warning-accent)_8%,transparent)]'
+                      : 'border-[color-mix(in_srgb,var(--error-fg)_30%,transparent)] bg-[var(--error-bg)]'
+                    : 'border-[var(--border-default)] bg-[var(--surface-elevated)]',
+                )}
+              >
+                <p className="text-12 leading-[1.6] text-[var(--text-primary)]">
+                  {t(goalStatusExplanationKey(activity))}
+                </p>
+                {showPrimaryAction && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <Button variant="primary" size="sm" compact disabled={Boolean(actionPending)} onClick={runPrimaryAction} data-testid="agent-bot-goal-primary-action">
+                      {t(goalPrimaryActionLabelKey(primaryAction))}
+                    </Button>
+                  </div>
+                )}
+              </section>
+            )}
             {activity.description && (
               <section>
                 <h3 className="mb-1.5 text-13 font-semibold leading-[1.45] text-[var(--text-primary)]">
@@ -337,6 +397,29 @@ export function AgentBotGoalDetails({
                 </div>
               </section>
             )}
+            <section
+              data-testid="agent-bot-goal-delivery-steps"
+              className="rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] p-3"
+            >
+              <h3 className="mb-2 text-13 font-semibold text-[var(--text-primary)]">
+                {t('bots.activity.deliverySteps.title')}
+              </h3>
+              <ol className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-12">
+                {deliverySteps.map(step => (
+                  <li key={step.id} className={cn(
+                    'inline-flex items-center gap-1 whitespace-nowrap',
+                    step.state === 'done' ? 'text-[var(--status-success)]'
+                      : step.state === 'failed' ? 'text-[var(--error-fg)]'
+                      : 'text-[var(--text-tertiary)]',
+                  )}>
+                    {step.state === 'done' ? <Check size={13} aria-hidden />
+                      : step.state === 'failed' ? <X size={13} aria-hidden />
+                      : <Circle size={11} aria-hidden />}
+                    <span>{t(step.labelKey)}</span>
+                  </li>
+                ))}
+              </ol>
+            </section>
             {previewMaterials.length > 0 && (
               <section>
                 <div className="mb-1.5 flex items-center justify-between gap-2">

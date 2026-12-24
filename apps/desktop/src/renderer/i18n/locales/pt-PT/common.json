@@ -16990,7 +16990,95 @@
           "PERMISSION_DENIED": "Esta ação não é permitida no contexto atual.",
           "TOOL_UNAVAILABLE": "Esta ação não está disponível de momento."
         }
-      }
+      },
+      "searchPlaceholder": "Search goals, projects, or expected results",
+      "taskSearchPlaceholder": "Search tasks, goals, or projects",
+      "noTaskMatch": "No matching tasks",
+      "hasNewProgress": "New progress",
+      "footerHint": "New progress · Select a goal for details",
+      "totalGoals_other": "{{count}} goals",
+      "activeSummary_other": "{{count}} active",
+      "previewExecutionTasks_other": "Preview {{count}} execution tasks",
+      "closeTaskPreview": "Close task list",
+      "closeDetail": "Close goal details",
+      "detailTitle": "Goal details",
+      "taskConversationTab": "Task chat",
+      "closeTaskTab": "Close task chat",
+      "backToGoalList": "Back to goals",
+      "backToGoalDetail": "Back to goal details",
+      "backToTaskList": "Back to tasks",
+      "archivedSliceHint": "Showing latest {{shown}} of {{total}} archived tasks",
+      "columns": {
+        "goalAndProgress": "Goal / Latest update",
+        "project": "Project",
+        "status": "Status",
+        "updated": "Updated",
+        "action": "Action"
+      },
+      "filters": {
+        "all": "All",
+        "active": "All active",
+        "exception": "Attention",
+        "delivered": "Delivered",
+        "unassigned": "Unassigned",
+        "stateLabel": "Goal status filters",
+        "clear": "Clear filters"
+      },
+      "taskQueues": {
+        "open": "Open",
+        "done": "Completed",
+        "archived": "Archived"
+      },
+      "statusLabels": {
+        "waiting": "Needs input",
+        "paused": "Paused",
+        "running": "In progress",
+        "reviewing": "In review",
+        "retrying": "Auto-retrying",
+        "pendingDelivery": "Pending delivery",
+        "blocked": "Closeout blocked",
+        "dispatchFailed": "Dispatch failed",
+        "completed": "Delivered"
+      },
+      "statusHints": {
+        "waiting": "Waiting for your confirmation in the main chat.",
+        "paused": "Paused. Reply in the main chat when you are ready to resume.",
+        "running": "In progress. Updates appear automatically as results arrive.",
+        "reviewing": "Reviewing existing results and delivery conditions.",
+        "retrying": "A temporary interruption occurred; retrying automatically.",
+        "pendingDelivery": "Closeout or archiving is in progress.",
+        "blocked": "Some closeout checks are still pending. Your workspace is preserved; retry closeout or add context in the main chat.",
+        "dispatchFailed": "This request could not be dispatched. Clarify or retry in the main chat.",
+        "executionFailed": "Execution did not finish and the workspace is preserved. Continue in the main chat or inspect the task.",
+        "completedIdleReview": "Workspace preserved. It will be reviewed 24 hours after the last activity and archived once checks pass.",
+        "completedClosed": "Delivery and closeout verification are complete.",
+        "archived": "History and delivered files are preserved."
+      },
+      "actions": {
+        "newGoal": "New goal",
+        "supplementShort": "Add note",
+        "confirmInMain": "Reply in chat",
+        "resumeInMain": "Resume in chat",
+        "handleInMain": "Handle in chat",
+        "viewResult": "View result",
+        "openCurrentTask": "Open current task"
+      },
+      "deliverySteps": {
+        "title": "Delivery & closeout",
+        "tasksEnded": "Tasks finished",
+        "dispatched": "Dispatched",
+        "projectDelivery": "Delivered",
+        "verifyAndArchive": "Verified & archived",
+        "delivered": "Delivered",
+        "idleReview": "Idle review",
+        "archived": "Archived"
+      },
+      "totalGoals_one": "{{count}} goal",
+      "activeSummary_one": "{{count}} active",
+      "previewExecutionTasks_one": "Preview {{count}} execution task",
+      "totalGoals_many": "{{count}} goals",
+      "activeSummary_many": "{{count}} active",
+      "previewExecutionTasks_many": "Preview {{count}} execution tasks"
     },
     "configSync": {
       "title": "Copiar configuração de «{{name}}»",

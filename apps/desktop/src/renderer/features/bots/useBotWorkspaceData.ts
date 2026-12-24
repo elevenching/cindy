@@ -420,7 +420,7 @@ export interface UseBotWorkspaceDataResult extends BotWorkspaceTasksSummary {
 
 export function useBotWorkspaceData(
   bot: BotWorkspaceIdentity,
-  opts?: { refreshRemote?: boolean; subscribePrs?: boolean },
+  opts?: { refreshRemote?: boolean; subscribePrs?: boolean; historyLimit?: number },
 ): UseBotWorkspaceDataResult {
   const refreshRemote = opts?.refreshRemote ?? true;
   const subscribePrs = opts?.subscribePrs ?? true;
@@ -520,13 +520,14 @@ export function useBotWorkspaceData(
         localActivityMap,
         getRemoteSessionActivity,
         localRunningSnapshot,
-        BOT_WORKSPACE_TASK_LIMIT,
+        opts?.historyLimit ?? BOT_WORKSPACE_TASK_LIMIT,
         inboxContext,
         { nowMs },
       );
     },
     [
       nowMs,
+      opts?.historyLimit,
       rawTasks,
       displayRunningSessionIds,
       attentionKinds,

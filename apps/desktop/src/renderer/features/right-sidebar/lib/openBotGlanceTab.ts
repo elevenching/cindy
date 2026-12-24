@@ -28,7 +28,7 @@ import {
   subscribe as subscribeSidebarTabs,
 } from '../store';
 
-export type BotGlanceSubTab = 'goals' | 'overview' | 'channels' | 'memory';
+export type BotGlanceSubTab = 'goals' | 'overview' | 'task' | 'channels' | 'memory';
 
 export interface BotGlanceTabState {
   botId: string;
@@ -40,13 +40,15 @@ export interface BotGlanceTabState {
   avatarColor?: string | null;
   cloudHome?: boolean;
   activeSubTab?: BotGlanceSubTab;
+  taskOrigin?: 'goals' | 'overview';
+  taskOriginGoalId?: string | null;
   selectedGoalId?: string | null;
   selectedTaskId?: string | null;
   selectedTaskDeviceId?: string | null;
 }
 
 function hydrateSubTab(value: unknown): BotGlanceSubTab | undefined {
-  if (value === 'goals' || value === 'channels' || value === 'memory' || value === 'overview') return value;
+  if (value === 'goals' || value === 'channels' || value === 'memory' || value === 'overview' || value === 'task') return value;
   return undefined;
 }
 
@@ -66,6 +68,8 @@ export function hydrateBotGlanceTabState(raw: unknown): BotGlanceTabState {
       typeof obj.avatarColor === 'string' || obj.avatarColor === null ? obj.avatarColor : undefined,
     cloudHome: typeof obj.cloudHome === 'boolean' ? obj.cloudHome : undefined,
     activeSubTab: hydrateSubTab(obj.activeSubTab),
+    taskOrigin: obj.taskOrigin === 'goals' || obj.taskOrigin === 'overview' ? obj.taskOrigin : undefined,
+    taskOriginGoalId: typeof obj.taskOriginGoalId === 'string' ? obj.taskOriginGoalId : null,
     selectedGoalId: typeof obj.selectedGoalId === 'string' && obj.selectedGoalId ? obj.selectedGoalId : null,
     selectedTaskId:
       typeof obj.selectedTaskId === 'string' && obj.selectedTaskId.length > 0
@@ -138,6 +142,7 @@ export async function openBotGlanceTab(opts: OpenBotGlanceTabOptions): Promise<s
       ...(cloudHome !== undefined ? { cloudHome } : {}),
       activeSubTab: opts.selectedGoalId !== undefined ? 'goals' : selectedTaskId !== undefined ? 'overview' : prev.activeSubTab,
       selectedGoalId: opts.selectedGoalId !== undefined ? opts.selectedGoalId : prev.selectedGoalId,
+      ...(selectedTaskId !== undefined && { taskOrigin: undefined, taskOriginGoalId: null }),
       selectedTaskId: nextTaskId,
       selectedTaskDeviceId: nextTaskDeviceId,
     };
@@ -335,9 +340,10 @@ export async function toggleBotGlanceTab(opts: {
 
   if (!rightSidebarCollapsed && activeTab?.kind === 'bot-glance') {
     const state = hydrateBotGlanceTabState(activeTab.state);
-    if (state.selectedTaskId && (!state.activeSubTab || state.activeSubTab === 'overview')) {
+    if (state.selectedTaskId && (!state.activeSubTab || state.activeSubTab === 'task' || (state.activeSubTab === 'overview' && !state.taskOrigin))) {
       await patchTabState(sessionId, activeTab.id, (current) => ({
         ...hydrateBotGlanceTabState(current),
+        activeSubTab: 'overview',
         selectedTaskId: null,
         selectedTaskDeviceId: null,
       }));
@@ -381,7 +387,8 @@ export function useActiveBotGlanceTaskId(partnerSessionId: string | null | undef
       if (!glanceTab) return null;
       const groupActive = getGroupActiveTabId(getTabGroup(glanceTab.id), partnerSessionId);
       const state = hydrateBotGlanceTabState(glanceTab.state);
-      if (state.activeSubTab && state.activeSubTab !== 'overview') return null;
+      if (state.activeSubTab === 'overview' && state.taskOrigin) return null;
+      if (state.activeSubTab && state.activeSubTab !== 'overview' && state.activeSubTab !== 'task') return null;
       if (groupActive) {
         if (groupActive !== glanceTab.id) return null;
         return state.selectedTaskId ?? null;

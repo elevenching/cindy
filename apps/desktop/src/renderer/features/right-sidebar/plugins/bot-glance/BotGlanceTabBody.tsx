@@ -1,13 +1,18 @@
 import { beginSidebarSelection } from '../../lib/sidebarSelection';
 import { useAgentBotActivities } from '@/features/bots/useAgentBotActivities';
-import { AgentBotActivityListPage } from '@/features/bots/AgentBotActivityListPage';
+import { AgentBotGoalList, useAgentBotGoalList } from '@/features/bots/AgentBotActivityListPage';
 import { AgentBotActivityProcess } from '@/features/bots/AgentBotActivityProcess';
+import { AgentBotTaskListView, partitionAgentBotTasks, type AgentBotTaskGoalInfo } from '@/features/bots/AgentBotTaskListView';
+import { clearAgentBotActivityTarget, readAgentBotActivityTarget, setAgentBotActivityTarget } from '@/features/bots/agentBotActivityTarget';
+import { useSessionLinkTarget } from '@/components/chat/SessionLinkChip';
+import { buildSessionDeepLink } from '@/lib/deepLink';
+import type { AgentBotActivityItem } from '../../../../../shared/agentBotActivities';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { Spinner } from '@/components/ui/spinner';
 import type { BotSettingsTarget } from '@/features/bots/botSettingsTarget';
 import { createRemoteBotSettingsTarget } from '@/features/bots/remoteBotSettingsTarget';
 import { hostDeclaresBotSettings, readBotSettingsCaps } from '@/features/bots/remoteBotSettingsClient';
-import { Activity, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Activity, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Archive,
   ArrowUpRight,
@@ -15,10 +20,12 @@ import {
   GitPullRequest,
   Home,
   Info,
+  MessageSquare,
   Monitor,
   Radio,
   Settings2,
   Target,
+  X,
 } from 'lucide-react';
 import { MemoryRouter, useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -37,6 +44,7 @@ import type { BotChatIdentity } from '@/features/bots/BotSessionContentHeader';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import {
+  BOT_WORKSPACE_TASK_LIMIT,
   useBotWorkspaceData,
   type BotWorkspaceOutputFile,
   type BotWorkspaceTaskItem,
@@ -346,8 +354,9 @@ function BotGlanceTabBodyInner({
   const homeSwitch = useCompanionHomeSwitch({ id: liveBot.id, name: liveBot.name }, 'toast');
   const viewVisible = Boolean(active && shellVisible);
 
-  const taskScroll = useRef(0);
+  const [historyLimit, setHistoryLimit] = useState(BOT_WORKSPACE_TASK_LIMIT);
   const data = useBotWorkspaceData(liveBot, {
+    historyLimit,
     refreshRemote: viewVisible,
     subscribePrs: viewVisible,
   });
@@ -364,18 +373,65 @@ function BotGlanceTabBodyInner({
   }, [data.allTasks, localProjectInfo, remoteProjectInfo, t]);
 
   const isAgentBot = matchedLocalProfile?.capabilities?.workMode === 'agent-duplex';
-  const activeSubTab: BotGlanceSubTab = state.activeSubTab === 'goals' && !isAgentBot ? 'overview'
-    : state.activeSubTab ?? (isAgentBot && !state.selectedTaskId ? 'goals' : 'overview');
+  const goalList = useAgentBotGoalList(liveBot.id, ctx.sessionId, isAgentBot && viewVisible);
+  const goalItems = goalList.allItems;
+  const taskOrigin = state.taskOrigin ?? 'overview';
+  const rawSubTab: BotGlanceSubTab = state.activeSubTab === 'goals' && !isAgentBot ? 'overview'
+    : state.activeSubTab === 'task' && (!isAgentBot || !state.selectedTaskId) ? 'overview'
+    : state.activeSubTab ?? (isAgentBot && state.selectedTaskId ? 'task' : isAgentBot ? 'goals' : 'overview');
+  const activeSubTab: BotGlanceSubTab = isAgentBot && state.selectedTaskId && rawSubTab === 'overview' && !state.taskOrigin
+    ? 'task'
+    : rawSubTab;
 
-  const executionId = viewVisible && activeSubTab === 'overview' && isAgentBot
+  const mainConversation = useSessionLinkTarget(buildSessionDeepLink(ctx.sessionId, { deviceId: 'local' }));
+  const goalBySessionId = useMemo(() => {
+    const map = new Map<string, AgentBotTaskGoalInfo>();
+    for (const item of goalItems) {
+      for (const project of item.projects) {
+        if (project.sessionId && !map.has(project.sessionId)) {
+          map.set(project.sessionId, { rootId: item.rootId, title: item.title, phase: project.phase });
+        }
+      }
+    }
+    return map;
+  }, [goalItems]);
+  const partitionedTasks = useMemo(
+    () => partitionAgentBotTasks(data, goalBySessionId),
+    [data, goalBySessionId],
+  );
+  const selectedItem = state.selectedTaskId ? data.allTasks.find((item) => item.session.id === state.selectedTaskId &&
+    (item.session.deviceLinkDeviceId ?? null) === (state.selectedTaskDeviceId ?? null)) ?? null : null;
+
+  const executionId = viewVisible && (activeSubTab === 'task' || activeSubTab === 'overview') && isAgentBot
     && !state.selectedTaskDeviceId ? state.selectedTaskId : null;
   const parent = useAgentBotActivities(liveBot.id, ctx.sessionId,
     executionId ? { executionSessionId: executionId } : undefined, Boolean(executionId));
   const activity = parent.rows?.[0];
-  const selectGoal = (selectedGoalId: string | null) => {
+  const selectGoal = useCallback((selectedGoalId: string | null) => {
     beginSidebarSelection();
     ctx.patchState({ activeSubTab: 'goals', selectedGoalId });
-  };
+  }, [ctx]);
+
+  useEffect(() => {
+    if (!isAgentBot || activeSubTab !== 'goals' || !state.selectedGoalId || !viewVisible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && (
+        target.isContentEditable
+        || target.tagName === 'INPUT'
+        || target.tagName === 'TEXTAREA'
+        || target.tagName === 'SELECT'
+        || target.closest('[role="dialog"]:not([data-testid="agent-bot-goal-drawer"]), [role="menu"], [role="listbox"], [data-testid="agent-bot-goal-task-peek"]')
+      )) {
+        return;
+      }
+      event.preventDefault();
+      selectGoal(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeSubTab, isAgentBot, selectGoal, state.selectedGoalId, viewVisible]);
 
   const switchSubTab = useCallback(
     (next: BotGlanceSubTab) => {
@@ -383,25 +439,58 @@ function BotGlanceTabBodyInner({
       ctx.patchState({
         ...state,
         activeSubTab: next,
+        taskOrigin: isAgentBot && state.selectedTaskId ? taskOrigin : undefined,
         selectedTaskId: !isAgentBot && next === 'overview' ? null : state.selectedTaskId,
         selectedTaskDeviceId: !isAgentBot && next === 'overview' ? null : state.selectedTaskDeviceId,
+      });
+    },
+    [ctx, isAgentBot, state, taskOrigin],
+  );
+
+  const openTaskTab = useCallback(
+    (taskId: string, deviceId: string | null = null, origin?: { subTab: 'goals' | 'overview'; goalId: string | null }) => {
+      beginSidebarSelection();
+      ctx.patchState({
+        ...state,
+        activeSubTab: isAgentBot ? 'task' : 'overview',
+        taskOrigin: isAgentBot ? origin?.subTab ?? state.taskOrigin ?? 'overview' : undefined,
+        taskOriginGoalId: origin ? origin.goalId : state.taskOriginGoalId,
+        selectedTaskId: taskId,
+        selectedTaskDeviceId: deviceId,
       });
     },
     [ctx, isAgentBot, state],
   );
 
+  const returnFromTask = useCallback((close: boolean) => {
+    beginSidebarSelection();
+    const restoreOrigin = isAgentBot && activeSubTab === 'task';
+    ctx.patchState({
+      ...state,
+      activeSubTab: restoreOrigin ? taskOrigin : activeSubTab,
+      ...(restoreOrigin && taskOrigin === 'goals' && { selectedGoalId: state.taskOriginGoalId }),
+      taskOrigin: close || !isAgentBot ? undefined : taskOrigin,
+      ...((close || !isAgentBot) && { selectedTaskId: null, selectedTaskDeviceId: null, taskOriginGoalId: null }),
+    });
+  }, [activeSubTab, ctx, isAgentBot, state, taskOrigin]);
+
   const selectTask = useCallback(
     (taskId: string | null, deviceId: string | null = null) => {
-      beginSidebarSelection();
-      ctx.patchState({
-        ...state,
-        activeSubTab: 'overview',
-        selectedTaskId: taskId,
-        selectedTaskDeviceId: taskId ? deviceId : null,
-      });
+      if (taskId) openTaskTab(taskId, deviceId);
+      else returnFromTask(true);
     },
-    [ctx, state],
+    [openTaskTab, returnFromTask],
   );
+
+  const focusMainComposer = useCallback((goal?: AgentBotActivityItem) => {
+    if (goal) {
+      setAgentBotActivityTarget(ctx.sessionId, goal.rootId, goal.title || t('bots.activity.title'));
+    } else {
+      const target = readAgentBotActivityTarget(ctx.sessionId);
+      if (target) clearAgentBotActivityTarget(target);
+    }
+    void mainConversation.openTarget(false).catch(() => toast.error(t('bots.dmThread.openFailed')));
+  }, [ctx.sessionId, mainConversation, t]);
 
   const openTaskInMain = useCallback(
     async (taskItem: BotWorkspaceTaskItem) => {
@@ -454,21 +543,31 @@ function BotGlanceTabBodyInner({
     [data.files, data.prs],
   );
 
+  const taskTabLabel = selectedItem?.session.title?.trim() || t('bots.activity.taskConversationTab');
   const subTabs: Array<{
     id: BotGlanceSubTab;
     label: string;
     icon: ReactNode;
     badge?: number;
     badgeAccent?: boolean;
+    closable?: boolean;
   }> = [
     ...(isAgentBot ? [{ id: 'goals' as const, label: t('bots.activity.title'), icon: <Target size={13} aria-hidden /> }] : []),
     {
       id: 'overview',
       label: t(isAgentBot ? 'bots.activity.taskTab' : 'bots.glance.tabTitle'),
       icon: <Home size={13} aria-hidden />,
-      badge: data.inboxCount > 0 ? data.inboxCount : undefined,
+      badge: isAgentBot
+        ? (partitionedTasks.open.length > 0 ? partitionedTasks.open.length : undefined)
+        : (data.inboxCount > 0 ? data.inboxCount : undefined),
       badgeAccent: true,
     },
+    ...(isAgentBot && state.selectedTaskId ? [{
+      id: 'task' as const,
+      label: taskTabLabel,
+      icon: <MessageSquare size={12} aria-hidden />,
+      closable: true,
+    }] : []),
     {
       id: 'channels',
       label: t('bots.channels.title'),
@@ -485,11 +584,60 @@ function BotGlanceTabBodyInner({
     <div
       data-testid="bot-glance-subtabs"
       role="tablist"
+      onKeyDown={event => {
+        if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+        const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+        const index = buttons.indexOf(event.target as HTMLButtonElement);
+        if (index < 0) return;
+        event.preventDefault();
+        const next = buttons[(index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length];
+        next?.click();
+        next?.focus();
+      }}
       aria-label={isAgentBot ? liveBot.name : t('bots.glance.tabTitle')}
       className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-[var(--border-default)] px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
-      {subTabs.map((tab, index) => {
+      {subTabs.map(tab => {
         const isCurrent = activeSubTab === tab.id;
+        if (tab.closable) {
+          return (
+            <div
+              key={tab.id}
+              className={cn(
+                'inline-flex h-7 max-w-[min(180px,40%)] shrink-0 items-center rounded-lg text-12 font-medium transition-colors',
+                isCurrent
+                  ? 'bg-[var(--surface-elevated)] text-[var(--text-primary)] shadow-[0_0_0_1px_var(--border-default)]'
+                  : 'bg-[var(--surface-chip)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              <button
+                type="button"
+                role="tab"
+                tabIndex={isCurrent ? 0 : -1}
+                aria-selected={isCurrent}
+                title={tab.label}
+                data-testid="bot-glance-subtab-task"
+                onClick={() => switchSubTab('task')}
+                className="inline-flex h-full min-w-0 items-center gap-1 rounded-l-lg pl-2 pr-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                <span className="shrink-0">{tab.icon}</span>
+                <span className="truncate">{tab.label}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="bot-glance-subtab-task-close"
+                aria-label={t('bots.activity.closeTaskTab')}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  returnFromTask(true);
+                }}
+                className="inline-flex h-full w-6 shrink-0 items-center justify-center rounded-r-lg text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                <X size={12} aria-hidden />
+              </button>
+            </div>
+          );
+        }
         return (
           <button
             key={tab.id}
@@ -499,17 +647,6 @@ function BotGlanceTabBodyInner({
             aria-selected={isCurrent}
             data-testid={`bot-glance-subtab-${tab.id}`}
             onClick={() => switchSubTab(tab.id)}
-            onKeyDown={(event) => {
-              if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
-              event.preventDefault();
-              const delta = event.key === 'ArrowRight' ? 1 : -1;
-              const nextIndex = (index + delta + subTabs.length) % subTabs.length;
-              const nextTab = subTabs[nextIndex];
-              if (!nextTab) return;
-              switchSubTab(nextTab.id);
-              const listEl = event.currentTarget.parentElement;
-              listEl?.querySelector<HTMLButtonElement>(`[data-testid="bot-glance-subtab-${nextTab.id}"]`)?.focus();
-            }}
             className={cn(
               'inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-12 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
               isCurrent
@@ -520,7 +657,10 @@ function BotGlanceTabBodyInner({
             <span className="shrink-0">{tab.icon}</span>
             <span className="truncate">{tab.label}</span>
             {tab.badge !== undefined ? (
-              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--surface-chip)] px-1 text-10 font-medium tabular-nums text-[var(--text-primary)]">
+              <span
+                title={isAgentBot ? t('bots.activity.taskQueues.open') : undefined}
+                className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--surface-chip)] px-1 text-10 font-medium tabular-nums text-[var(--text-primary)]"
+              >
                 {tab.badge}
               </span>
             ) : null}
@@ -532,29 +672,75 @@ function BotGlanceTabBodyInner({
 
   const goalPanel = isAgentBot && (
     <Activity mode={activeSubTab === 'goals' ? 'visible' : 'hidden'}>
-      <div className="flex min-h-0 flex-1 flex-col">
-        <Activity mode={state.selectedGoalId ? 'hidden' : 'visible'}>
-          <AgentBotActivityListPage botId={liveBot.id} sessionId={ctx.sessionId}
-            enabled={viewVisible && activeSubTab === 'goals' && !state.selectedGoalId}
-            onOpen={item => selectGoal(item.rootId)} />
-        </Activity>
-        {state.selectedGoalId && <AgentBotActivityProcess key={state.selectedGoalId} ctx={ctx}
-          active={active} shellVisible={shellVisible} onSelectGoal={selectGoal} onSelectTask={selectTask}
-          state={{ botId: liveBot.id, rootSessionId: ctx.sessionId, rootClientId: state.selectedGoalId, activity: true }} />}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          inert={Boolean(state.selectedGoalId)}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <AgentBotGoalList
+            botId={liveBot.id}
+            sessionId={ctx.sessionId}
+            enabled={viewVisible && activeSubTab === 'goals'}
+            selectedGoalId={state.selectedGoalId ?? null}
+            onOpen={item => selectGoal(item.rootId)}
+            onOpenTask={taskSessionId => openTaskTab(taskSessionId, null, { subTab: 'goals', goalId: null })}
+            onSupplement={focusMainComposer}
+            onNewGoal={() => focusMainComposer()}
+            list={goalList}
+          />
+        </div>
+        {state.selectedGoalId && (
+          <div className="absolute inset-0 z-modal flex justify-end">
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={t('bots.activity.closeDetail')}
+              data-testid="agent-bot-goal-drawer-backdrop"
+              onClick={() => selectGoal(null)}
+              className="modal-scrim absolute inset-0 cursor-default"
+            />
+            <div
+              role="dialog"
+              aria-modal="false"
+              aria-label={t('bots.activity.detailTitle')}
+              data-testid="agent-bot-goal-drawer"
+              className="relative flex h-full w-[min(540px,96%)] flex-col border-l border-[var(--border-default)] bg-[var(--surface)] shadow-[shadow:var(--shadow-menu)]"
+            >
+              <AgentBotActivityProcess
+                key={state.selectedGoalId}
+                ctx={ctx}
+                active={active}
+                shellVisible={shellVisible}
+                onSelectGoal={selectGoal}
+                onSelectTask={taskSessionId => openTaskTab(taskSessionId, null, { subTab: 'goals', goalId: state.selectedGoalId ?? null })}
+                onClose={() => selectGoal(null)}
+                state={{ botId: liveBot.id, rootSessionId: ctx.sessionId, rootClientId: state.selectedGoalId, activity: true }}
+              />
+            </div>
+          </div>
+        )}
       </div>
     </Activity>
   );
 
-  const selectedItem = state.selectedTaskId ? data.allTasks.find((item) => item.session.id === state.selectedTaskId &&
-    (item.session.deviceLinkDeviceId ?? null) === (state.selectedTaskDeviceId ?? null)) ?? null : null;
   const delegation = state.selectedTaskId ? data.delegationsByChildId.get(state.selectedTaskId) ?? null : null;
+  const taskBackLabel = isAgentBot
+    ? t(
+      taskOrigin === 'overview'
+        ? 'bots.activity.backToTaskList'
+        : state.taskOriginGoalId
+          ? 'bots.activity.backToGoalDetail'
+          : 'bots.activity.backToGoalList',
+    )
+    : undefined;
   const taskDetail = state.selectedTaskId && (
-    <Activity mode={activeSubTab === 'overview' ? 'visible' : 'hidden'}>
+    <Activity mode={activeSubTab === (isAgentBot ? 'task' : 'overview') ? 'visible' : 'hidden'}>
       <div className="min-h-0 flex-1">
         <BotTaskDetailPane
           key={JSON.stringify([state.selectedTaskDeviceId, state.selectedTaskId])}
           rootSessionId={ctx.sessionId}
           isAgentBot={isAgentBot}
+          backLabelOverride={isAgentBot ? taskBackLabel : undefined}
           goal={executionId && activity ? { title: activity.title, open: () => selectGoal(activity.rootId) } : undefined}
           bot={liveBot}
           selectedTaskId={state.selectedTaskId}
@@ -562,8 +748,8 @@ function BotGlanceTabBodyInner({
           taskItem={selectedItem}
           delegation={delegation}
           allTasks={data.allTasks}
-          viewVisible={viewVisible && activeSubTab === 'overview'}
-          onBack={() => selectTask(null, null)}
+          viewVisible={viewVisible && activeSubTab === (isAgentBot ? 'task' : 'overview')}
+          onBack={() => returnFromTask(false)}
           onSelectTask={(taskId, deviceId) => selectTask(taskId, deviceId)}
         />
       </div>
@@ -678,16 +864,27 @@ function BotGlanceTabBodyInner({
 
   return (
     <div
-      data-testid={state.selectedTaskId ? undefined : "bot-glance-panel"}
+      data-testid={activeSubTab === 'task' || state.selectedTaskId && !isAgentBot ? undefined : "bot-glance-panel"}
       className={ROOT_CLASS_NAME}
     >
       {topTabStrip}
       {goalPanel}
       {taskDetail}
-      {!state.selectedTaskId && <Activity mode={activeSubTab === 'overview' ? 'visible' : 'hidden'}>
-      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-3 py-3.5"
-        ref={node => { if (isAgentBot && node) node.scrollTop = taskScroll.current; }}
-        onScroll={event => { taskScroll.current = event.currentTarget.scrollTop; }}>
+      {isAgentBot ? (
+        <Activity mode={activeSubTab === 'overview' ? 'visible' : 'hidden'}>
+          <AgentBotTaskListView
+            open={partitionedTasks.open}
+            done={partitionedTasks.done}
+            archived={partitionedTasks.archived}
+            archivedCount={partitionedTasks.archivedCount}
+            onLoadMore={() => setHistoryLimit(limit => limit + BOT_WORKSPACE_TASK_LIMIT)}
+            goalBySessionId={goalBySessionId}
+            sourceLabels={sourceLabels}
+            onOpenTask={item => openTaskTab(item.session.id, item.session.deviceLinkDeviceId ?? null, { subTab: 'overview', goalId: null })}
+          />
+        </Activity>
+      ) : !state.selectedTaskId && <Activity mode={activeSubTab === 'overview' ? 'visible' : 'hidden'}>
+      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-3 py-3.5">
         <div className="flex items-center justify-between gap-2 px-1">
           <div className="flex min-w-0 items-center gap-2.5">
             <BotAvatar bot={liveBot} size="sm" />

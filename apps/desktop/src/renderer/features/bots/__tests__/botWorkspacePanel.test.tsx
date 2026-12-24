@@ -7,6 +7,8 @@ import type { Schedule } from '@cindy/maker-scheduler';
 import type { SessionPrRef } from '@cindy/maker-shared';
 import type { HostProjectAliasesSnapshot, ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { UnavailableWorktreeProvider } from '@/contexts/WorktreeContext';
+import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import { sessionComposerDraftKey } from '@/lib/sessionComposerDraftKey';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import * as archiveScheduleWarning from '@/features/scheduler/lib/archiveScheduleWarning';
 import type { Session } from '@/lib/ccAgent.types';
@@ -989,7 +991,7 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       const goal = await screen.findByText('bots.duplex.viewActivity · Second activity');
       expect(getBucket('root-s1').tabs).toMatchObject([{ id: task.id }]);
       expect(getBucket('root-s1').activeTabId).toBe(task.id);
-      expect(screen.getByTestId('bot-glance-back').textContent).toContain('sharedTask.returnToTasks');
+      expect(screen.getByTestId('bot-glance-back').textContent).toContain('bots.activity.backToTaskList');
       fireEvent.click(goal);
       expect(h.patchState).toHaveBeenCalledWith({ activeSubTab: 'goals', selectedGoalId: 'second-root' });
     } finally {
@@ -1052,6 +1054,115 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       fireEvent.click(within(screen.getByRole('dialog')).getByText('Write regression test'));
       expect(h.patchState).toHaveBeenCalledWith(expect.objectContaining({ selectedTaskId: 't-2' }));
     } finally {
+      h.duplex = false;
+      vi.unstubAllGlobals();
+      _resetStore();
+    }
+  });
+
+  it('opens a goal in a right-side drawer, reuses a closable temporary task tab, and returns to the original drawer', async () => {
+    h.duplex = true;
+    h.sessions = [
+      makeSession({ id: 'task-a', title: 'Compare versions', agentKind: 'codex', userSendAt: '2026-12-06T09:40:00Z' }),
+      makeSession({ id: 'task-b', title: 'Verify lockfile', agentKind: 'pi', userSendAt: '2026-12-06T09:30:00Z' }),
+    ];
+    _resetStore();
+    const subscribe = () => () => {};
+    vi.stubGlobal('electronAPI', {
+      localDb: { messages: { onCreated: subscribe, onDeleted: subscribe } },
+      maker: {
+        listAgentBotActivities: async () => [{
+          rootId: 'goal-1',
+          title: 'Sync desktop deps',
+          state: 'running',
+          updatedAt: 100,
+          canSupplement: true,
+          projects: [
+            { id: 'p-1', title: 'Compare versions', phase: 'working', sessionId: 'task-a', progress: null, workbenchUrl: null, revision: 1 },
+            { id: 'p-2', title: 'Verify lockfile', phase: 'completed', sessionId: 'task-b', progress: null, workbenchUrl: null, revision: 1 },
+          ],
+          transcript: { messages: [], companionName: 'Cindy', next: null },
+        }],
+        onBuddyActivityChanged: subscribe,
+        onInteractionRequest: subscribe,
+        onInteractionDismissed: subscribe,
+      },
+    });
+    try {
+      const panel = (nextState: Record<string, unknown>) => (
+        <UnavailableWorktreeProvider>
+          <BotGlanceTabBody ctx={ctx} state={{ botId: 'bot-1', botName: 'Cindy', ...nextState }} active shellVisible />
+        </UnavailableWorktreeProvider>
+      );
+      const view = render(panel({ activeSubTab: 'goals', selectedGoalId: 'goal-1', selectedTaskId: null }));
+      expect(await screen.findByTestId('agent-bot-goal-drawer')).toBeTruthy();
+      expect(screen.getByTestId('agent-bot-goal-drawer-backdrop')).toBeTruthy();
+
+      fireEvent.click(screen.getByTestId('agent-bot-goal-drawer-close'));
+      expect(h.patchState).toHaveBeenCalledWith({ activeSubTab: 'goals', selectedGoalId: null });
+
+      const applyPatch = async () => {
+        await act(async () => view.rerender(panel(h.patchState.mock.calls.at(-1)![0])));
+      };
+      const visibleDraftKey = () => sessionComposerDraftKey(screen.getByTestId('embedded-session-view').getAttribute('data-session-id')!);
+      fireEvent.click(await screen.findByTestId('agent-bot-goal-primary-action'));
+      await applyPatch();
+      expect(visibleDraftKey()).toBe('task-a');
+      saveDraft(visibleDraftKey(), { text: plainTextToTiptapDoc('compare A'), attachments: [] });
+      fireEvent.click(screen.getByTestId('bot-glance-back'));
+      expect(h.patchState).toHaveBeenLastCalledWith(expect.objectContaining({
+        activeSubTab: 'goals', selectedGoalId: 'goal-1', selectedTaskId: 'task-a',
+      }));
+      await applyPatch();
+      expect(await screen.findByRole('dialog', { name: 'bots.activity.detailTitle' })).toBeTruthy();
+      expect(screen.getByTestId('bot-glance-subtab-task').textContent).toContain('Compare versions');
+      expect(screen.getByTestId('bot-glance-subtab-task-close')).toBeTruthy();
+
+      fireEvent.click(screen.getByTestId('bot-glance-subtab-overview'));
+      expect(h.patchState).toHaveBeenLastCalledWith(expect.objectContaining({
+        activeSubTab: 'overview',
+        selectedTaskId: 'task-a',
+      }));
+
+      await applyPatch();
+      expect(await screen.findByTestId('agent-bot-tasks-tab')).toBeTruthy();
+      expect(screen.getByTestId('bot-glance-subtab-task')).toBeTruthy();
+
+      fireEvent.click(screen.getByTestId('agent-bot-task-queue-done'));
+      const rows = screen.getAllByTestId('agent-bot-task-row');
+      fireEvent.click(rows.find(row => row.getAttribute('data-task-id') === 'task-b')!);
+      expect(h.patchState).toHaveBeenLastCalledWith(expect.objectContaining({
+        activeSubTab: 'task',
+        selectedTaskId: 'task-b',
+      }));
+
+      await applyPatch();
+      expect(screen.getAllByTestId('bot-glance-subtab-task')).toHaveLength(1);
+      expect(visibleDraftKey()).toBe('task-b');
+      expect(getDraft(visibleDraftKey())).toBeUndefined();
+      saveDraft(visibleDraftKey(), { text: plainTextToTiptapDoc('verify B'), attachments: [] });
+      expect(screen.getByTestId('bot-glance-subtab-task').textContent).toContain('Verify lockfile');
+      fireEvent.click(screen.getByTestId('bot-glance-subtab-task-close'));
+      expect(h.patchState).toHaveBeenLastCalledWith(expect.objectContaining({
+        activeSubTab: 'overview',
+        selectedTaskId: null,
+      }));
+      await applyPatch();
+      expect(screen.queryByTestId('bot-glance-subtab-task')).toBeNull();
+      fireEvent.click(screen.getByTestId('agent-bot-task-queue-open'));
+      fireEvent.click(screen.getByTestId('agent-bot-task-row'));
+      await applyPatch();
+      expect(getDraft(visibleDraftKey())?.text).toEqual(plainTextToTiptapDoc('compare A'));
+      fireEvent.click(screen.getByTestId('bot-glance-subtab-goals'));
+      await applyPatch();
+      fireEvent.click(screen.getByTestId('bot-glance-subtab-task-close'));
+      expect(h.patchState).toHaveBeenLastCalledWith(expect.objectContaining({
+        activeSubTab: 'goals', selectedGoalId: 'goal-1', selectedTaskId: null,
+      }));
+      expect(getDraft('task-b')?.text).toEqual(plainTextToTiptapDoc('verify B'));
+    } finally {
+      clearDraft('task-a');
+      clearDraft('task-b');
       h.duplex = false;
       vi.unstubAllGlobals();
       _resetStore();

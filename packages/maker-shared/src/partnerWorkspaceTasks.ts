@@ -269,7 +269,7 @@ export function classifyPartnerTaskList<T extends PartnerTaskSessionLike>(
     inboxCount: inbox.length,
     workingCount: working.length,
     snoozedCount: snoozed.length,
-    archivedCount: recentArchived.length,
+    archivedCount: archived.length,
     awaitingCount,
     errorCount,
     unreadDoneCount,
