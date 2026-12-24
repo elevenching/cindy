@@ -671,7 +671,10 @@ function buildBuddyActivityReplyHint(
   const orchestration = activity.activityExecution === true
     ? '你是原活动的执行会话。一般工作直接在本会话完成。单引擎分工可用当前引擎的原生子代理。跨引擎独立审查用本会话所属的 Orca Worker，先查 list_available_models，再按实际引擎创建。每个 Worker 只审同一候选，结果留在其最终答复；需要让出本轮时，用 buddy_activity wait_for_workers 登记已派发的 Worker。收到宿主正式续办后汇总并向原活动 report。缺少所需能力时向原活动报告阻塞。'
     : '';
-  return [lead, boundary, mode, resume, orchestration].filter(Boolean).join('');
+  const report = activity.activityExecution
+    ? `本活动先读最新版本，调用参数 {"name":"buddy_activity","args":{"action":"read","activity_id":${idLiteral}}}。回报沿用该 name，args 必填 action="report"、activity_id、expected_revision（取本次 read 的 activity.revision）、phase、progress（简短进展）。完成时 phase="completed"，另填 conclusion 和 evidence。不要传 status、goal_status、summary 或 report 字段。版本冲突先重读核实，禁止盲重发。`
+    : '';
+  return [lead, report, boundary, mode, resume, orchestration].filter(Boolean).join('');
 }
 
 export function buildMessageSourceReplyHint(

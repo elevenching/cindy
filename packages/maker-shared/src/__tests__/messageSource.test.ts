@@ -553,6 +553,10 @@ describe('buddyActivity reply hint routing', () => {
     expect(duplexHint).toContain('涉及改动时先 report verifying');
     expect(duplexHint).toContain('继续沿用既有执行记录');
     expect(duplexHint).toContain('wait_for_workers');
+    expect(duplexHint).toContain('{"name":"buddy_activity","args":{"action":"read","activity_id":"act-duplex-1"}}');
+    expect(duplexHint).toContain('expected_revision（取本次 read 的 activity.revision）');
+    expect(duplexHint).toContain('phase、progress');
+    expect(codexQuery).not.toContain('expected_revision');
     expect(duplexHint).toContain('list_available_models');
     expect(duplexHint).not.toContain('send_to_session');
   });

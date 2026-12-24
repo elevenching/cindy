@@ -404,10 +404,8 @@ function formatExecutionWorktreePolicy(worktree?: AgentBotExecutionWorktree | nu
     const base = worktree.sourceBranch ? ` from ${worktree.sourceBranch}` : '';
     return `Workspace rule: Read-only queries may inspect the project directly. This task already has a managed worktree at ${worktree.path} (branch ${worktree.branch}${base}). Perform persistent changes to code, documents, configuration or rules and run commands inside that worktree path; do not edit the main working directory unless explicitly asked.`;
   }
-  if (worktree === null) {
-    return 'Workspace rule: No managed worktree is bound to this task yet (currently on the main working directory). Read-only queries, investigation and verification may run directly here. Before making persistent changes to code, documents, configuration or rules inside a Git repository, call cindy_helper call_tool with name="create_task_worktree" (omitting base_ref branches from the repository\'s current local branch, or HEAD when detached), then perform edits and commands inside the returned worktree_path instead of the main working directory.';
-  }
-  return 'Workspace rule: Read-only queries, investigation and verification may run directly in the main working directory. Before making persistent changes to code, documents, configuration or rules inside a Git repository, call cindy_helper call_tool with name="create_task_worktree" to create or reuse this task\'s managed worktree (omitting base_ref branches from the repository\'s current local branch, or HEAD when detached), then perform edits and commands inside the returned worktree_path instead of the main working directory.';
+  const location = worktree === null ? 'No managed worktree is bound to this task yet. ' : '';
+  return `Workspace rule: ${location}Read-only queries, investigation and verification may run directly in the main working directory. Before persistent changes in a Git repository, create or reuse this task's worktree via cindy_helper call_tool with {"name":"create_task_worktree","args":{}}. Use the operation name, never call_tool or native.* as name. For another authorized repository set args.repo_dir. Omitting base_ref uses the current local branch or detached HEAD. Edit and run commands inside the returned worktree_path.`;
 }
 
 export function agentBotExecutionRequest(

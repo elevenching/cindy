@@ -152,7 +152,8 @@ describe('agentBotActivityPolicy', () => {
     expect(delivery.context).toContain('create_task_worktree');
     const unbound = agentBotExecutionRequest([{ id: 'query', text: '查一下配置', constraints: [] }], '', [], undefined, undefined, null);
     expect(unbound.context).toContain('No managed worktree is bound to this task yet');
-    expect(unbound.context).toContain('create_task_worktree');
+    expect(unbound.context).toContain('{"name":"create_task_worktree","args":{}}');
+    expect(unbound.context).toContain('args.repo_dir');
     const bound = agentBotExecutionRequest(
       [{ id: 'edit', text: '修改配置', constraints: [] }],
       '',
