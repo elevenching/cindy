@@ -9,7 +9,7 @@ objects:
   - id: agent-bot-history
     title: 主聊助手会话历史与前缀缓存
     parent: agent-bot
-    summary: 说明主聊答复与调度会话的近期窗口、历史查询、前缀缓存与响应对照、结算持久化、重启恢复、等待排查与空回复保护；保留 System 1 作为旧实现内部名称，不属于产品结构。
+    summary: 按答复与调度的接力顺序，说明近期消息选择、历史压缩、上下文重建和重启恢复，并给出首答耗时与缓存的排查方法。
 artifacts:
   - id: agent-bot-authority
     title: Agent Bot 的产品结构
@@ -22,7 +22,7 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-system-one-history.md
     objects: [agent-bot-history]
-    sources: [agent-bot-duplex-spec, duplex-direct, duplex-execution-bridge, duplex-goal-follow-up, duplex-desktop, duplex-discriminator, duplex-main-chat-tools, duplex-main-chat-tools-shared, duplex-host, duplex-router, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-execution-bridge, duplex-goal-follow-up, duplex-desktop, duplex-discriminator, duplex-main-chat-tools, duplex-main-chat-tools-shared, duplex-host, duplex-router, duplex-history-window, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
 relations:
   - { from: agent-bot-authority, to: agent-bot-history-document, kind: guides }
 sources:
@@ -135,6 +135,11 @@ sources:
     kind: code
     scope: { kind: service, id: desktop }
     path: src/main/maker-ipc/agentBotDecision.ts
+  - id: duplex-history-window
+    title: 近期消息选择与单次请求预算
+    kind: code
+    scope: { kind: service, id: desktop }
+    path: src/main/maker-ipc/agentBotRoutingWindow.ts
   - id: duplex-routing-runtime
     title: 判别会话复用与原生压缩观测
     kind: code
