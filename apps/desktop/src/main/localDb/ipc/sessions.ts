@@ -85,9 +85,8 @@ import {
   userSendTimestamp,
   selectSessionWithCount,
   isSessionImAttachedInDb,
-  flattenSessionReadRow,
   projectSessionDetail,
-  projectSessionReadResult,
+  projectSessionListRows,
   type SessionListRow,
 } from '../sessionQueries';
 import { commitBotProfileDeletion } from '../botProfileDeletionStore.js';
@@ -480,10 +479,11 @@ export function broadcastSessionPatched(
   sessionId: string,
   rawPatch: Record<string, unknown>,
   ownerScope?: OwnerScope,
+  titleRepeatsInput = false,
 ): void {
   invalidateSessionGetFlight(sessionId);
   if (ownerScope !== undefined && !isOwnerScopeCurrent(ownerScope)) return;
-  notifyGhostSessionChange(sessionId, { title: rawPatch.title }, ownerScope === undefined ? undefined : () => isOwnerScopeCurrent(ownerScope));
+  if (!titleRepeatsInput) notifyGhostSessionChange(sessionId, { title: rawPatch.title }, ownerScope === undefined ? undefined : () => isOwnerScopeCurrent(ownerScope));
   const normalizedPatch =
     typeof rawPatch.updatedAt === 'number' && Number.isFinite(rawPatch.updatedAt)
       ? { ...rawPatch, updatedAt: new Date(rawPatch.updatedAt).toISOString() }
@@ -544,8 +544,15 @@ export function broadcastSessionPatched(
     } catch {
     }
   }
-  if (('snoozedUntil' in patch || 'snoozedAt' in patch || 'userSendAt' in patch || 'lastTurnEndedAt' in patch || 'inboxHandledAt' in patch) && !isProvisionalSession(sessionId)) {
-    notifyAgentIslandInboxFactsChanged(sessionId);
+  if (('snoozedUntil' in patch || 'snoozedAt' in patch || 'userSendAt' in patch || 'lastTurnEndedAt' in patch || 'inboxHandledAt' in patch || 'lastTurnInboxPolicy' in patch) && !isProvisionalSession(sessionId)) {
+    if ('lastTurnInboxPolicy' in patch) {
+      const nextPolicy = patch.lastTurnInboxPolicy === 'silent' || patch.lastTurnInboxPolicy === 'notify'
+        ? patch.lastTurnInboxPolicy
+        : null;
+      notifyAgentIslandInboxFactsChanged(sessionId, nextPolicy);
+    } else {
+      notifyAgentIslandInboxFactsChanged(sessionId);
+    }
   }
   let windows: ReturnType<typeof BrowserWindow.getAllWindows> = [];
   try {
@@ -963,6 +970,7 @@ export async function persistSessionTitleIfStillDraft(
   sessionId: string,
   title: string,
   expectedTitle: string = DEFAULT_DRAFT_SESSION_TITLE,
+  repeatsInput = false,
 ): Promise<boolean> {
   const ownerScope = captureOwnerScope();
   const cleanTitle = normalizeAutoTitle(title);
@@ -992,7 +1000,7 @@ export async function persistSessionTitleIfStillDraft(
     workspaceKind: updated.workspaceKind,
   });
   if (isOwnerScopeCurrent(ownerScope)) {
-    broadcastSessionPatched(sessionId, { title: cleanTitle }, ownerScope);
+    broadcastSessionPatched(sessionId, { title: cleanTitle }, ownerScope, repeatsInput);
   }
   return true;
 }
@@ -1139,9 +1147,7 @@ export function registerSessionIpc(
         const rows = await settleSessionRead(ownerScope, selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true }));
         const mapStartedAt = performance.now();
         scheduleSessionListProjectionBackfill(rows);
-        const mapped = rows.map((row) =>
-          projectSessionReadResult(flattenSessionReadRow(row), opts.resolveContextWindow),
-        );
+        const mapped = projectSessionListRows(rows, opts.resolveContextWindow);
         const mapFinishedAt = performance.now();
         return {
           rows: mapped,
@@ -1763,7 +1769,12 @@ export async function updateSessionInDb(
         broadcastSessionPatched(sid, { ...broadcastPatch,
           ...(p.clearedAt !== undefined ? { runtimeLastRouteChange: null } : {}),
           ...(p.snoozedUntil !== undefined || p.status !== undefined ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {}),
-          ...(inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {}),
+          ...(inboxHandled !== undefined
+            ? {
+                inboxHandledAt: updated.inboxHandledAt,
+                ...(setObj.lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy: updated.lastTurnInboxPolicy } : {}),
+              }
+            : {}),
         }, ownerScope);
       }
     }

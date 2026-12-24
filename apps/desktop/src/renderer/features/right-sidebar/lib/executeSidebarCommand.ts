@@ -3,6 +3,7 @@ import { openDispatchedTaskTab } from './openDispatchedTaskTab';
 import { isDataOwnerPushStampCurrent } from '@/contexts/dataOwnerGeneration';
 import { openPluginUiView } from './openPluginUiView';
 import { openMailPreview, openMailCard } from './mailPreview';
+import { openMediaPreview } from './openMediaPreview';
 
 import type { RsbWindowCommand, RsbWindowContext } from '../../../../shared/rightSidebarWindow';
 import { isGlobalTabId, revealSessionTab } from '../globalTabs';
@@ -41,6 +42,10 @@ export async function executeSidebarCommand(
   }
   if (command.type === 'open-mail-card') {
     await openMailCard(command.sessionId, command.callId);
+    return;
+  }
+  if (command.type === 'open-media-preview') {
+    await openMediaPreview(command.sessionId, command.preview, true);
     return;
   }
   if (command.type === 'open-mail-preview') {

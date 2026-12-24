@@ -4,7 +4,7 @@ export type ScheduleBinding = Pick<
   Schedule,
   'id' | 'name' | 'status' | 'targetSessionId' | 'cronExpr' | 'manual' | 'intervalMs'
 > &
-  Partial<Pick<Schedule, 'recurring' | 'persistentSession' | 'source' | 'prTrigger' | 'preRunHook' | 'webhookTrigger'>> & {
+  Partial<Pick<Schedule, 'recurring' | 'persistentSession' | 'source' | 'prTrigger' | 'preRunHook' | 'nextFireAt' | 'webhookTrigger'>> & {
     prFollowKeys?: readonly string[];
     expireAt?: number;
   };
@@ -65,6 +65,7 @@ export function parseScheduleBindings(raw: unknown): ScheduleBinding[] {
       manual: s.manual === true,
       recurring: s.recurring as boolean | undefined,
       intervalMs: s.intervalMs as number | undefined,
+      ...(typeof s.nextFireAt === 'number' && Number.isFinite(s.nextFireAt) ? { nextFireAt: s.nextFireAt } : {}),
       ...(isScheduleSource(s.source) ? { source: s.source } : {}),
       ...(s.persistentSession === true ? { persistentSession: true } : {}),
       ...(Array.isArray(s.prFollowKeys) ? {

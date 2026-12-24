@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clearAll, clearController, LEGACY_TOPIC, subscribe, unsubscribe } from '../../device-link/subscriptions.js';
 import { createTaskArchiveScheduler } from '../scheduler.js';
 import { TASK_MANAGEMENT_CHANNEL } from '../../../shared/taskManagement.js';
 import type { ArchiveProtection } from '../eligibility.js';
@@ -23,6 +22,11 @@ const h = vi.hoisted(() => ({
   powerOn: vi.fn(),
   owner: 'a',
   generation: 1,
+  remoteProtection: { viewed: new Set<string>(), remoteUnknown: false },
+  remoteProtectionError: null as Error | null,
+  remoteRelaxedListeners: new Set<() => void>(),
+  hostDrafts: [] as string[],
+  hostDraftsError: null as Error | null,
   windows: [] as Array<{
     webContents: {
       id: number;
@@ -47,6 +51,24 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedAppRendererWindow: () => true,
 }));
+vi.mock('../../device-link/subscriptions.js', () => ({
+  getRemoteArchiveProtection: () => {
+    if (h.remoteProtectionError) throw h.remoteProtectionError;
+    return h.remoteProtection;
+  },
+  onRemoteArchiveProtectionRelaxed: (listener: () => void) => {
+    h.remoteRelaxedListeners.add(listener);
+    return () => {
+      h.remoteRelaxedListeners.delete(listener);
+    };
+  },
+}));
+vi.mock('../../maker-ipc/composerDraftSync.js', () => ({
+  getDesktopProtectedComposerDraftSessionKeysSync: () => {
+    if (h.hostDraftsError) throw h.hostDraftsError;
+    return h.hostDrafts;
+  },
+}));
 vi.mock('../service.js', () => ({
   configureTaskArchivePlatform: h.configure,
   refreshTaskArchiveReadiness: h.refresh,
@@ -63,10 +85,14 @@ import { registerTaskManagementIpc } from '../ipc.desktop.js';
 let scheduler: ReturnType<typeof createTaskArchiveScheduler>;
 beforeEach(() => {
   vi.useFakeTimers();
-  clearAll();
   vi.clearAllMocks();
   h.owner = 'a';
   h.generation = 1;
+  h.remoteProtection = { viewed: new Set<string>(), remoteUnknown: false };
+  h.remoteProtectionError = null;
+  h.remoteRelaxedListeners.clear();
+  h.hostDrafts = [];
+  h.hostDraftsError = null;
   h.windows = [1, 2].map((id) => ({
     webContents: { id, once: vi.fn(), on: vi.fn(), send: vi.fn() },
   }));
@@ -77,14 +103,13 @@ beforeEach(() => {
     warn: vi.fn(),
   });
   h.refresh.mockImplementation(() => scheduler.setReady(protection().ready));
-  h.requestCheck.mockImplementation(() => {
+  h.requestCheck.mockImplementation((force = true) => {
     h.refresh();
-    scheduler.request();
+    scheduler.request(force);
   });
   registerTaskManagementIpc();
 });
 afterEach(() => {
-  clearAll();
   scheduler.setReady(false);
   vi.clearAllTimers();
   vi.useRealTimers();
@@ -159,48 +184,49 @@ it('validates day limits before writing and shares the normal settings operation
   expect(h.update).toHaveBeenCalledExactlyOnceWith({ days: 14 });
 });
 
-it('treats unreported remote drafts and a reloading window as unknown', async () => {
-  await report([], []);
+it('merges modern remote viewed sessions and host drafts, fails closed on legacy or unreadable protection, and requests non-forced rechecks on relaxation', async () => {
+  await report(['local-open'], ['local-draft']);
   await report([], [], 1);
-  subscribe('controller', ['session:other']);
+
+  h.remoteProtection = { viewed: new Set(['remote-open']), remoteUnknown: false };
+  h.hostDrafts = ['synced-draft'];
+  expect(protection()).toEqual({
+    ready: true,
+    viewed: new Set(['local-open', 'remote-open']),
+    drafts: new Set(['local-draft', 'synced-draft']),
+    remoteUnknown: false,
+  });
+
+  h.remoteProtection = { viewed: new Set(), remoteUnknown: true };
   expect(protection().remoteUnknown).toBe(true);
+
+  h.remoteProtection = { viewed: new Set(), remoteUnknown: false };
+  h.hostDraftsError = new Error('corrupt drafts');
+  expect(protection().remoteUnknown).toBe(true);
+  h.hostDraftsError = null;
+
+  h.remoteProtectionError = new Error('subscription read failed');
+  expect(protection().remoteUnknown).toBe(true);
+  h.remoteProtectionError = null;
+
+  h.requestCheck.mockClear();
+  for (const listener of h.remoteRelaxedListeners) listener();
+  expect(h.requestCheck).toHaveBeenCalledExactlyOnceWith(false);
+
   h.windows[0].webContents.on.mock.calls.find(([name]) => name === 'did-start-loading')![1]();
   expect(protection().ready).toBe(false);
 });
 
-it('scopes explicit closeout protection to the target session while keeping global automatic protection', async () => {
+it('scopes modern remote protection to the viewed session during closeout', async () => {
   await report(['viewed'], ['draft']);
   await report([], [], 1);
-  subscribe('phone', ['session:other']);
-  expect(protection().remoteUnknown).toBe(true);
-  expect(protection('child').remoteUnknown).toBe(false);
-  expect(protection('other').remoteUnknown).toBe(true);
+  h.remoteProtection = { viewed: new Set(['other']), remoteUnknown: false };
+  expect(protection('child').viewed.has('child')).toBe(false);
+  expect(protection('other').viewed.has('other')).toBe(true);
   expect(protection('child').viewed.has('viewed')).toBe(true);
   expect(protection('child').drafts.has('draft')).toBe(true);
-  subscribe('legacy', [LEGACY_TOPIC]);
+  h.remoteProtection.remoteUnknown = true;
   expect(protection('child').remoteUnknown).toBe(true);
-});
-
-it('releases remote protection and nudges archive readiness when a remote controller unsubscribes or disconnects', async () => {
-  await report([], []);
-  await report([], [], 1);
-  subscribe('phone', ['session:child']);
-  expect(protection().remoteUnknown).toBe(true);
-  expect(protection('child').remoteUnknown).toBe(true);
-
-  h.refresh.mockClear();
-  unsubscribe('phone', ['session:child']);
-  expect(protection('child').remoteUnknown).toBe(false);
-  expect(protection().remoteUnknown).toBe(false);
-  expect(h.refresh).toHaveBeenCalledTimes(1);
-
-  subscribe('phone', ['session:child']);
-  expect(protection('child').remoteUnknown).toBe(true);
-  h.refresh.mockClear();
-  clearController('phone');
-  expect(protection('child').remoteUnknown).toBe(false);
-  expect(protection().remoteUnknown).toBe(false);
-  expect(h.refresh).toHaveBeenCalledTimes(1);
 });
 
 it('ignores unassigned prewarmed secondary windows until they are assigned to a real session', async () => {

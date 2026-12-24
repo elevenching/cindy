@@ -113,9 +113,9 @@ describe('subscriptions topic lifecycle listeners', () => {
     expect(subscriptions.getKnownControllersForTopic('session:s1')).toEqual([]);
   });
 
-  it('notifies remote protection listeners on unsubscribe, disconnect, and clearAll while keeping remembered routing', () => {
+  it('notifies remote protection listeners on unsubscribe and clearAll while keeping remembered routing', () => {
     const onReleased = vi.fn();
-    const dispose = subscriptions.addRemoteProtectionReleasedListener(onReleased);
+    const dispose = subscriptions.onRemoteArchiveProtectionRelaxed(onReleased);
     try {
       subscriptions.subscribe('c1', ['session:s1']);
       subscriptions.unsubscribe('c1', ['session:s1']);
@@ -123,13 +123,13 @@ describe('subscriptions topic lifecycle listeners', () => {
 
       subscriptions.subscribe('c2', [subscriptions.LEGACY_TOPIC]);
       subscriptions.clearController('c2');
-      expect(onReleased).toHaveBeenCalledTimes(2);
+      expect(onReleased).toHaveBeenCalledTimes(1);
       expect(subscriptions.getControllersForTopic('session:s1')).toEqual([]);
       expect(subscriptions.getKnownControllersForTopic('session:s1')).toEqual(['c2']);
 
       subscriptions.subscribe('c3', ['session:s2']);
       subscriptions.clearAll();
-      expect(onReleased).toHaveBeenCalledTimes(3);
+      expect(onReleased).toHaveBeenCalledTimes(2);
     } finally {
       dispose();
     }
@@ -249,6 +249,83 @@ describe('subscriptions topic lifecycle listeners', () => {
       expect(subscriptions.getKnownControllerIds()).toContain('c-off-0');
     } finally {
       off();
+    }
+  });
+
+  it('distinguishes modern session subscriptions from legacy wildcards for archive protection', () => {
+    expect(subscriptions.getRemoteArchiveProtection()).toEqual({
+      viewed: new Set(),
+      remoteUnknown: false,
+    });
+
+    subscriptions.subscribe('phone', ['sessions', 'fs-watch:/repo'], 'Phone');
+    expect(subscriptions.getRemoteArchiveProtection()).toEqual({
+      viewed: new Set(),
+      remoteUnknown: false,
+    });
+
+    subscriptions.subscribe('phone', ['session:s1'], 'Phone');
+    expect(subscriptions.getRemoteArchiveProtection()).toEqual({
+      viewed: new Set(['s1']),
+      remoteUnknown: false,
+    });
+
+    subscriptions.clearController('phone');
+    expect(subscriptions.getRemoteArchiveProtection()).toEqual({
+      viewed: new Set(['s1']),
+      remoteUnknown: false,
+    });
+
+    subscriptions.subscribe('legacy', [subscriptions.LEGACY_TOPIC], 'Legacy');
+    expect(subscriptions.getRemoteArchiveProtection()).toEqual({
+      viewed: new Set(['s1']),
+      remoteUnknown: true,
+    });
+
+    subscriptions.clearController('legacy');
+    expect(subscriptions.getRemoteArchiveProtection()).toEqual({
+      viewed: new Set(['s1']),
+      remoteUnknown: true,
+    });
+  });
+
+  it('notifies archive protection listeners only when remote protection actually relaxes', () => {
+    vi.useFakeTimers();
+    const relaxed = vi.fn();
+    const off = subscriptions.onRemoteArchiveProtectionRelaxed(relaxed);
+    try {
+      subscriptions.subscribe('phone', ['sessions'], 'Phone');
+      subscriptions.subscribe('phone', ['session:s1'], 'Phone');
+      subscriptions.subscribe('desktop-2', ['session:s1'], 'Desktop 2');
+      subscriptions.unsubscribe('phone', ['sessions']);
+      subscriptions.unsubscribe('phone', ['session:s1']);
+      expect(relaxed).not.toHaveBeenCalled();
+
+      subscriptions.unsubscribe('desktop-2', ['session:s1']);
+      expect(relaxed).toHaveBeenCalledTimes(1);
+
+      subscriptions.subscribe('legacy-1', [subscriptions.LEGACY_TOPIC], 'Legacy 1');
+      subscriptions.subscribe('legacy-2', [subscriptions.LEGACY_TOPIC], 'Legacy 2');
+      subscriptions.subscribe('legacy-1', ['sessions'], 'Legacy 1');
+      subscriptions.unsubscribe('legacy-1', [subscriptions.LEGACY_TOPIC]);
+      expect(relaxed).toHaveBeenCalledTimes(1);
+
+      subscriptions.clearController('legacy-2');
+      expect(relaxed).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(subscriptions.REMEMBERED_OFFLINE_CONTROLLER_TTL_MS + 5);
+      expect(relaxed).toHaveBeenCalledTimes(2);
+
+      subscriptions.subscribe('phone-2', ['session:s2'], 'Phone 2');
+      subscriptions.forgetKnownController('phone-2');
+      expect(relaxed).toHaveBeenCalledTimes(3);
+
+      subscriptions.subscribe('phone-3', ['session:s3'], 'Phone 3');
+      subscriptions.clearAll();
+      expect(relaxed).toHaveBeenCalledTimes(4);
+    } finally {
+      off();
+      vi.useRealTimers();
     }
   });
 });

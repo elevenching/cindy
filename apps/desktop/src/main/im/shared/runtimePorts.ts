@@ -50,6 +50,7 @@ export interface ImRuntimePorts {
       ): Promise<() => void>;
       startSessionRuntimeFallbackTurn?: typeof sessionControl.startSessionRuntimeFallbackTurn;
       readModelSilenceTimeout?: typeof sessionControl.readModelSilenceTimeout;
+      isChannelBoundSourceDisabled?: typeof sessionControl.isChannelBoundSourceDisabled;
       canUseModelGroupOverloadFallback?: typeof sessionControl.canUseModelGroupOverloadFallback;
       canUseBotRuntimeFallback?: typeof sessionControl.canUseBotRuntimeFallback;
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
@@ -98,6 +99,10 @@ export function bindImRuntimePorts(ports: ImRuntimePorts, account?: { key: strin
 
 export function readImRuntimePorts(): ImRuntimePorts {
   if (!current) throw new Error('IM runtime is not ready');
+  return current;
+}
+
+export function peekImRuntimePorts(): ImRuntimePorts | null {
   return current;
 }
 

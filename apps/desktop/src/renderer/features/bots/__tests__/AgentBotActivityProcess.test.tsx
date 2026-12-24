@@ -62,7 +62,8 @@ const h = vi.hoisted(() => ({
   locationPathname: '/mock',
 }));
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) =>
       options && typeof options === 'object' && 'count' in options ? `${key}:${String(options.count)}` : key,

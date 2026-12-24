@@ -2157,11 +2157,15 @@ it('passes the dispatcher Agent receipt through the host worker adapter', async 
   }));
   const compiled = ts.transpileModule(`return ({${register.slice(start, end)}}).dispatchWorkerMessage;`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const dispatchWorkerMessage = new Function('dispatchOrEnqueueOrcaInterAgentMessage', 'getWorkerLink', compiled)(dispatched, async () => null);
+  const cancelWaitingWorker = vi.fn();
+  const dispatchWorkerMessage = new Function(
+    'dispatchOrEnqueueOrcaInterAgentMessage', 'activeStartupAutoResumeRunner', 'getWorkerLink', compiled,
+  )(dispatched, { cancelWaitingWorker }, async () => null);
   await expect(dispatchWorkerMessage({
     targetSessionId: 'worker-session', message: 'Continue', workerId: 'worker-1',
     dispatchMeta: { source: 'orca', context: 'switched-agent-receipt' },
   })).resolves.toMatchObject({ ok: true, agentKind: 'pi' });
+  expect(cancelWaitingWorker).toHaveBeenCalledExactlyOnceWith('worker-session');
 });
 
 it('forwards the exact Lead input only for a bound Agent Bot Worker dispatch', async () => {
@@ -2174,9 +2178,9 @@ it('forwards the exact Lead input only for a bound Agent Bot Worker dispatch', a
   let assigned = true;
   const lead = { clientId: 'live-input', retrySourceClientId: 'buddy-activity:dispatch:activity' };
   const dispatchWorkerMessage = new Function('dispatchOrEnqueueOrcaInterAgentMessage', 'getWorkerLink', 'inputCoordinator',
-    'isBuddyActivityDuplexAssignmentInput', 'isAppSessionBoundaryPending', 'isAgentBotExecutionAssignment', 'getDbClient', 'createHostSendFailure', compiled)(
+    'isBuddyActivityDuplexAssignmentInput', 'isAppSessionBoundaryPending', 'isAgentBotExecutionAssignment', 'getDbClient', 'createHostSendFailure', 'activeStartupAutoResumeRunner', compiled)(
     dispatch, async () => ({ leadSessionId: 'lead' }), { getAcceptedInputProvenance: () => lead },
-    () => true, () => false, async () => assigned, () => ({ drizzle: {} }), (code: string) => ({ code }),
+    () => true, () => false, async () => assigned, () => ({ drizzle: {} }), (code: string) => ({ code }), { cancelWaitingWorker: vi.fn() },
   );
   const input = { targetSessionId: 'worker-session', message: 'Review', workerId: 'worker-1', dispatchMeta: { source: 'orca', context: 'review' } };
   await dispatchWorkerMessage(input);

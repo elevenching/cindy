@@ -349,9 +349,17 @@ export function createAutoReviewIntentProjection() {
   function appendAutoReviewUserIntent(
     previous: AutoReviewUserIntent | undefined,
     text: string,
+    attachmentOnly = false,
   ): AutoReviewUserIntent {
     const latest = text.trim();
-    if (!latest || previous === undefined || previous === "")
+    if (
+      previous !== undefined &&
+      typeof previous !== "string" &&
+      !previous.historyOmitted &&
+      previous.earlierUserMessages.length === 0
+    )
+      previous = previous.currentUserMessage;
+    if ((!latest && !attachmentOnly) || previous === undefined || previous === "")
       return compactCurrentUserIntent(latest);
     const earlierUserMessages =
       typeof previous === "string"
@@ -490,6 +498,53 @@ export function createAutoReviewIntentProjection() {
     return value.text;
   }
 
+  function isAttachmentOnlyContent(content: unknown): boolean {
+    if (typeof content === "string") {
+      if (!content.trimStart().startsWith("{")) return false;
+      try {
+        content = JSON.parse(content);
+      } catch {
+        return false;
+      }
+    }
+    if (!content || typeof content !== "object" || Array.isArray(content))
+      return false;
+    const value = content as Record<string, unknown>;
+    if (value.text !== undefined && (typeof value.text !== "string" || value.text.trim()))
+      return false;
+    return ["images", "files"].some((key) => {
+      const attachments = value[key];
+      return Array.isArray(attachments) && attachments.length > 0;
+    });
+  }
+
+  function isUntrustedSource(source: object | null | undefined): boolean {
+    const record = source as Record<string, unknown> | null | undefined;
+    return isThirdPartyMeta(record) || Boolean(record?.peerInbox || record?.botTaskCoordination);
+  }
+
+  function isThirdPartyAttachment(message: AutoReviewHistoryMessage): boolean {
+    const receipt = message.agentMeta?.autoReviewUserText;
+    return (
+      message.role === "user" &&
+      isUntrustedSource(message.agentMeta) &&
+      !(typeof receipt === "string" && message.content === receipt) &&
+      readAutoReviewUserText(message.content) === null
+    );
+  }
+
+  function isAttachmentOnlyMessage(message: AutoReviewHistoryMessage): boolean {
+    const receipt = message.agentMeta?.autoReviewUserText;
+    return (
+      message.role === "user" &&
+      !isUntrustedSource(message.agentMeta) &&
+      typeof receipt === "string" &&
+      !receipt.trim() &&
+      ["turn", "steer"].includes(String(message.agentMeta?.delivery)) &&
+      isAttachmentOnlyContent(message.content)
+    );
+  }
+
   function isSameHistoryRow(
     a: AutoReviewHistoryMessage,
     b: AutoReviewHistoryMessage | undefined,
@@ -598,7 +653,7 @@ export function createAutoReviewIntentProjection() {
 
   function restoreAutoReviewUserIntent(
     history: readonly AutoReviewHistoryMessage[],
-    current?: { clientId: string; content: unknown; authoredText?: string; activityContinuation?: ContinuationReviewScope },
+    current?: { clientId: string; content: unknown; authoredText?: string; discardEarlier?: boolean; activityContinuation?: ContinuationReviewScope },
     options?: {
       interruptedTurnContinuation?: boolean;
       latestTurnStart?: AutoReviewHistoryMessage;
@@ -735,20 +790,21 @@ export function createAutoReviewIntentProjection() {
         }
         continue;
       }
-      const isVerbatimReceiptText = typeof receipt === "string" && message.content === receipt;
       if (isAtScopedBoundary) {
         intent = "";
         omitted = false;
-      } else if (!isVerbatimReceiptText && !scopedContinuationReviewText(receipt, scope) && readAutoReviewUserText(message.content) === null) {
-        intent = "";
       }
-      intent = appendAutoReviewUserIntent(intent, text);
+      if (isThirdPartyAttachment(message)) intent = "";
+      intent = appendAutoReviewUserIntent(intent, text, isAttachmentOnlyMessage(message));
     }
     if (replayed || !current) return withOmission(intent, omitted);
-    const isCurrentVerbatimText =
-      typeof current.authoredText === "string" && current.content === current.authoredText;
-    if (!isCurrentVerbatimText && readAutoReviewUserText(current.content) === null) intent = "";
-    return withOmission(latest !== null ? appendAutoReviewUserIntent(intent, latest) : "", omitted);
+    if (current.discardEarlier) intent = "";
+    return withOmission(
+      latest !== null
+        ? appendAutoReviewUserIntent(intent, latest, isAttachmentOnlyContent(current.content))
+        : "",
+      omitted,
+    );
   }
   function reviewState(
     history: readonly AutoReviewHistoryMessage[],
@@ -816,9 +872,12 @@ export function createAutoReviewIntentProjection() {
           (typeof receipt === "string" || relayed !== undefined) &&
           ["turn", "steer"].includes(String(m.agentMeta?.delivery))
         ) {
-          const isVerbatimReceiptText = typeof receipt === "string" && m.content === receipt;
-          if (!isVerbatimReceiptText && readAutoReviewUserText(m.content) === null) intent = "";
-          intent = appendAutoReviewUserIntent(intent, typeof receipt === "string" ? receipt : relayed!);
+          if (isThirdPartyAttachment(m)) intent = "";
+          intent = appendAutoReviewUserIntent(
+            intent,
+            typeof receipt === "string" ? receipt : relayed!,
+            isAttachmentOnlyMessage(m),
+          );
         } else {
           omitted = true;
         }
@@ -850,6 +909,10 @@ export function createAutoReviewIntentProjection() {
     splitReferences: splitAutoReviewUserReferences,
     append: appendAutoReviewUserIntent,
     readText: readAutoReviewUserText,
+    isAttachmentOnlyContent,
+    isAttachmentOnlyMessage,
+    isThirdPartyAttachment,
+    isUntrustedSource,
     verifiedOwnerRequestText,
     restore: restoreAutoReviewUserIntent,
     ambiguousAnswers,

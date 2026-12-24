@@ -724,6 +724,7 @@ describe('scheduled bot ownership store, resolver, reconciler, and runner integr
         },
       },
       {
+        describeAgentDevice: () => null,
         remotePiNotFoundHint: () => 'missing-pi',
         terminalErrorText: () => 'error',
         shouldApplyExclusiveProviderRerouteLive: () => false,

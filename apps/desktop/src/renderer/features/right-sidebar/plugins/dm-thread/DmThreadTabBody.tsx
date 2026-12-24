@@ -251,6 +251,8 @@ function PrivateTopicBody({
       sidebarSessionId={ctx.sessionId}
       rootClientId={state.rootClientId}
       state={panelState}
+      focusMessageId={state.focusMessageId}
+      focusNonce={state.focusNonce}
       mentions={mentions}
       lastAssistantAt={openThread?.lastAssistantAt ?? null}
       replyCount={openThread?.replyCount}

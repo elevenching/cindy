@@ -123,6 +123,7 @@ export interface CcMeta {
   fastModeState?: string;
   agentTaskStatus?: AgentTaskTerminalStatus;
   observedThinking?: string | null;
+  piToolResultUnconfirmed?: true;
 
   delivery?: 'turn' | 'steer';
   queuedBatchHeadClientId?: string;
@@ -157,6 +158,7 @@ export interface CcMeta {
   userTurnCostUsd?: number;
   userTurnCost?: RegionalMoney;
   userTurnCostIsEstimate?: boolean;
+  mediaCosts?: unknown;
   turnUsageDetails?: TurnUsageDetails;
 
   modelMismatch?: { selected: string; actual: string; providerName?: string };
@@ -263,6 +265,8 @@ export interface Session {
   runtimePluginsSelected?: boolean;
   modelGroupBinding?: ModelGroupSessionListBindingView['modelGroupBinding'];
   modelGroupCurrentBinding?: ModelGroupSessionListBindingView['modelGroupCurrentBinding'];
+  pluginEngineDisplay?: import('@cindy/maker-shared').SessionPluginEngineDisplay | null;
+  remoteModelDisplay?: import('@cindy/maker-shared').SessionRemoteModelDisplay | null;
   planModeEnabled?: boolean;
   clearedAt: string | null;
   pinnedAt: string | null;

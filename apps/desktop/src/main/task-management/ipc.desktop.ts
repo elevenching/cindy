@@ -9,10 +9,10 @@ import {
   isTrustedAppRendererWindow,
 } from '../security/trustedAppRenderer.js';
 import {
-  addRemoteProtectionReleasedListener,
-  getControllerIds,
-  getControllersForTopic,
+  getRemoteArchiveProtection,
+  onRemoteArchiveProtectionRelaxed,
 } from '../device-link/subscriptions.js';
+import { getDesktopProtectedComposerDraftSessionKeysSync } from '../maker-ipc/composerDraftSync.js';
 import { isPrewarmedSecondaryWindow } from '../secondaryWindowRegistry.js';
 import { isResourceUsageWebContentsId } from '../resource-usage-window/registry.js';
 import { isRemoteDesktopViewer } from '../remote-desktop-viewer/registry.js';
@@ -26,6 +26,7 @@ import {
   TASK_ARCHIVE_NOTICE,
   type TaskArchiveProtection,
 } from '../../shared/taskManagement.js';
+import { mergeRemoteArchiveProtection } from './remoteProtectionCore.js';
 import {
   configureTaskArchivePlatform,
   refreshTaskArchiveReadiness,
@@ -49,7 +50,7 @@ export function registerTaskManagementIpc(): void {
   };
   configureTaskArchivePlatform({
     canRun: () => app.isPackaged || process.env.XDT_SCHEDULER_PASSIVE !== '1',
-    protection(sessionId) {
+    protection() {
       const scope = taskManagementScope();
       const viewed = new Set<string>();
       const drafts = new Set<string>();
@@ -73,8 +74,13 @@ export function registerTaskManagementIpc(): void {
         report.value.viewed.forEach((id) => viewed.add(id));
         report.value.drafts.forEach((id) => drafts.add(id));
       }
-      const remote = sessionId ? getControllersForTopic(`session:${sessionId}`) : getControllerIds();
-      return { ready, viewed, drafts, remoteUnknown: remote.length > 0 };
+      return mergeRemoteArchiveProtection(
+        { ready, viewed, drafts },
+        {
+          readRemoteSubscriptionProtection: getRemoteArchiveProtection,
+          readHostDraftSessionKeys: getDesktopProtectedComposerDraftSessionKeysSync,
+        },
+      );
     },
     notice: (value) => broadcast(TASK_ARCHIVE_NOTICE, value),
     settingsChanged: () => broadcast(TASK_MANAGEMENT_CHANGED, { ownerId: activeDataOwnerId() }),
@@ -89,8 +95,8 @@ export function registerTaskManagementIpc(): void {
     requestTaskArchiveCheck();
   });
   disposeRemoteProtectionListener?.();
-  disposeRemoteProtectionListener = addRemoteProtectionReleasedListener(() => {
-    refreshTaskArchiveReadiness();
+  disposeRemoteProtectionListener = onRemoteArchiveProtectionRelaxed(() => {
+    requestTaskArchiveCheck(false);
   });
   ipcMain.handle(TASK_MANAGEMENT_CHANNEL, async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);

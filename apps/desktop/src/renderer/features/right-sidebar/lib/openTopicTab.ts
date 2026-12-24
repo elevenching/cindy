@@ -320,6 +320,7 @@ export async function toggleBotActivityTab(opts: {
 
 export async function openDmThreadTab(opts: {
   botId: string;
+  focusMessageId?: string;
   sidebarSessionId?: string;
   rootSessionId: string;
   rootClientId: string;
@@ -331,6 +332,7 @@ export async function openDmThreadTab(opts: {
   if (opts.background) return '';
   const current = beginSidebarSelection();
   const sessionId = opts.sidebarSessionId ?? opts.rootSessionId;
+  const focusPatch = opts.focusMessageId ? { focusMessageId: opts.focusMessageId, focusNonce: nextFocusNonce() } : undefined;
   const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId, opts.activity);
   await ensureSidebarTabWindowsStateReady();
   if (!current()) return '';
@@ -356,10 +358,11 @@ export async function openDmThreadTab(opts: {
   const poppedTabId = findPoppedOutTabIdByTopicKey(topicKey);
   if (poppedTabId) {
     if (isSidebarTabWindow() && isTabHostedHere(poppedTabId)) {
+      if (focusPatch) await patchTabState(sessionId, poppedTabId, current => ({ ...hydrateDmThreadTabState(current), ...focusPatch }));
       requestRevealSessionTab(sessionId, poppedTabId);
       return poppedTabId;
     }
-    await focusPoppedOutTopicTab(poppedTabId);
+    await focusPoppedOutTopicTab(poppedTabId, focusPatch);
     return poppedTabId;
   }
 
@@ -373,11 +376,12 @@ export async function openDmThreadTab(opts: {
   });
 
   if (existing) {
-    if (opts.threadSessionId || opts.title) {
+    if (focusPatch || opts.threadSessionId || opts.title) {
       await patchTabState(sessionId, existing.id, (current) => {
         const prev = hydrateDmThreadTabState(current);
         return {
           ...prev,
+          ...focusPatch,
           ...(opts.threadSessionId && !prev.threadSessionId
             ? { threadSessionId: opts.threadSessionId }
             : {}),
@@ -391,14 +395,14 @@ export async function openDmThreadTab(opts: {
         requestRevealSessionTab(sessionId, existing.id);
         return existing.id;
       }
-      await focusPoppedOutTopicTab(existing.id);
+      await focusPoppedOutTopicTab(existing.id, focusPatch);
       return existing.id;
     }
     if (isSidebarTabWindow()) {
       if (isTabHostedHere(existing.id)) {
         requestRevealSessionTab(sessionId, existing.id);
       } else {
-        await adoptInTabWindow(sessionId, existing.id, topicKey);
+        await adoptInTabWindow(sessionId, existing.id, topicKey, focusPatch);
       }
       return existing.id;
     }
@@ -411,6 +415,7 @@ export async function openDmThreadTab(opts: {
 
   const initialState = {
     botId: opts.botId,
+    ...focusPatch,
     rootSessionId: opts.rootSessionId,
     rootClientId: opts.rootClientId,
     ...(opts.threadSessionId ? { threadSessionId: opts.threadSessionId } : {}),
@@ -424,7 +429,7 @@ export async function openDmThreadTab(opts: {
         requestRevealSessionTab(sessionId, tabId);
       },
     });
-    await adoptInTabWindow(sessionId, tab.id, topicKey);
+    await adoptInTabWindow(sessionId, tab.id, topicKey, focusPatch);
     return tab.id;
   }
 

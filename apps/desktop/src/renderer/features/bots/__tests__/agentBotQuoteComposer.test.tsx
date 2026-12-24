@@ -5,7 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { BotChatQuoteComposerPreview } from '../BotChatQuoteViews';
 import { getPendingBotReplyQuote, setPendingBotReplyQuote, usePendingBotReplyQuote } from '../botDmQuote';
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string, options?: { title?: string }) => options?.title ? `${key} ${options.title}` : key }),
 }));
 const composerKey = 'agent-bot-quote-preview';

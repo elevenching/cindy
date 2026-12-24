@@ -47,7 +47,7 @@ export async function openDirInSidebarFileBrowser(
 export async function openFileInSidebarFileBrowser(
   sessionId: string,
   relFilePath: string,
-): Promise<void> {
+): Promise<boolean> {
   const routeResult = await routeSidebarCommand({
     type: 'open-file-browser',
     sessionId,
@@ -55,9 +55,9 @@ export async function openFileInSidebarFileBrowser(
     targetKind: 'file',
   });
   if (routeResult !== 'attached') {
-    if (routeResult !== 'routed') return;
+    if (routeResult !== 'routed') return routeResult === 'queued';
     requestRightSidebarVisibility('open', { sessionId });
-    return;
+    return true;
   }
   await ensureHydrated(sessionId);
   const bucket = getBucket(sessionId);
@@ -87,12 +87,13 @@ export async function openFileInSidebarFileBrowser(
   }
   if (tabId) revealSessionTab(sessionId, tabId);
   requestRightSidebarVisibility('open', { sessionId });
+  return true;
 }
 
 export async function openExternalFileInSidebarFileBrowser(
   sessionId: string,
   absFilePath: string,
-): Promise<void> {
+): Promise<boolean> {
   const routeResult = await routeSidebarCommand({
     type: 'open-file-browser',
     sessionId,
@@ -100,9 +101,9 @@ export async function openExternalFileInSidebarFileBrowser(
     targetKind: 'external-file',
   });
   if (routeResult !== 'attached') {
-    if (routeResult !== 'routed') return;
+    if (routeResult !== 'routed') return routeResult === 'queued';
     requestRightSidebarVisibility('open', { sessionId });
-    return;
+    return true;
   }
   await ensureHydrated(sessionId);
   const bucket = getBucket(sessionId);
@@ -132,4 +133,5 @@ export async function openExternalFileInSidebarFileBrowser(
   }
   if (tabId) revealSessionTab(sessionId, tabId);
   requestRightSidebarVisibility('open', { sessionId });
+  return true;
 }

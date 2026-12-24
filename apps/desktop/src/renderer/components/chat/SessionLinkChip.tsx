@@ -11,13 +11,13 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { cn } from '@/lib/utils';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { parseSessionDeepLinkHref } from '@/lib/deepLink';
+import { parseGroupThreadLink, parseSessionDeepLinkHref } from '@/lib/deepLink';
 import { getSessionRouteOwnerId, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { resolveSessionMessageText } from '@/lib/sessionMessageText';
 import { ApiError } from '@/lib/httpClient';
 import * as sessionService from '@/lib/sessionService';
 import { remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
-import { remoteBotRouteForSession } from '@/features/bots/botSessionOwners';
+import { remoteBotRouteForSession, resolveLocalDmThreadRoute } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import {
   useSessionNavigationIntent,
@@ -167,6 +167,10 @@ export function useSessionLinkTarget(
         await window.electronAPI.maker.openSessionInNewWindow(sessionId, deviceId, messageClientId);
         return null;
       }
+      if (!deviceId && localSession?.source === 'bot') {
+        const route = await resolveLocalDmThreadRoute(sessionId, active);
+        if (route || !active()) return route;
+      }
       return resolveSessionRoute(sessionId, localSession ?? remoteSession, { remote: !!deviceId });
     };
     await resolveTargetRoute().then((route) => {
@@ -193,7 +197,37 @@ export function useSessionLinkTarget(
   return { openTarget, navigationMode };
 }
 
-export function SessionLinkChip({ href, label, dispatchNoticeSessionId, hostSessionId }: SessionLinkChipProps) {
+export function SessionLinkChip(props: SessionLinkChipProps) {
+  const navigate = useNavigate();
+  const navigationMode = useSessionNavigationMode();
+  const { t } = useTranslation();
+  const target = parseGroupThreadLink(props.href);
+  if (!target) return <SessionTargetChip {...props} />;
+  const search = new URLSearchParams({ messageId: target.messageId, threadRootId: target.threadRootId });
+  const route = `/bots/groups/${target.groupId}?${search}`;
+  const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (navigationMode === 'sidebar-embedded' || isSeparateLinkActivation(event)) {
+      void window.electronAPI.maker.openSessionInNewWindow(route).catch(
+        () => toast.error(t('chat.markdownRenderer.openLinkFailed')),
+      );
+      return;
+    }
+    navigate(route);
+  };
+  return <button
+    type="button"
+    className="inline-flex max-w-full align-middle"
+    onClick={handleClick}
+    onAuxClick={event => { if (event.button === 1) handleClick(event); }}
+    onKeyDown={activateInlineLinkFromKeyboard}
+  >
+    <QuoteChip quote={{ text: props.label || props.href }} className="underline underline-offset-2" />
+  </button>;
+}
+
+function SessionTargetChip({ href, label, dispatchNoticeSessionId, hostSessionId }: SessionLinkChipProps) {
   const { openTarget, navigationMode } = useSessionLinkTarget(href, dispatchNoticeSessionId, true, hostSessionId);
   const { t } = useTranslation();
   const localDeviceId = useOptionalAuthDeviceId();

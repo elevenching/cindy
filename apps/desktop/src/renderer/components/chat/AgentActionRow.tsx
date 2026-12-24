@@ -1,5 +1,5 @@
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
 import type { WorkStepState } from '@cindy/maker-shared/work-activity-projection';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { Button } from '@/components/ui/button';
@@ -763,9 +763,10 @@ export function AgentActionRow({
   onActivateOverride,
 }: AgentActionRowProps) {
   const { t } = useTranslation();
+  const resultUnconfirmed = message.piToolResultUnconfirmed === true && toolResult === undefined;
   const generatedImagesShownOutside = useContext(GeneratedImagesShownOutsideContext);
   const processMedia = useMemo(() => {
-    const media = readToolProcessMedia(toolResult);
+    const media = toolStepPreviewMedia(message.toolName, toolResult);
     if (!generatedImagesShownOutside) return media;
     const shownOutside = new Set(generatedImageStepImages(message.toolName, toolResult).map((image) => image.url));
     return shownOutside.size ? media.filter((item) => !shownOutside.has(item.url)) : media;
@@ -1145,6 +1146,7 @@ export function AgentActionRow({
       <ToolActivityButton
         status={status}
         timelineState={timelineState}
+        resultUnconfirmed={resultUnconfirmed}
         chevronExpanded={!hasResultToggle && isInlineExpand && expanded}
         onClick={(e) => {
           const anchor = e.currentTarget;
@@ -1176,6 +1178,11 @@ export function AgentActionRow({
             className="shrink-0 text-11 leading-[1.454545] tabular-nums text-[var(--text-tertiary)]"
           >
             ×{repeatCount}
+          </span>
+        )}
+        {resultUnconfirmed && (
+          <span className="shrink-0 text-13 text-[var(--msg-tool-card-chevron)]" aria-hidden="true">
+            {t('chat.agentActionRow.status.resultUnknown')}
           </span>
         )}
         {!timelineState && <span className="flex-1" />}
@@ -1218,56 +1225,13 @@ export function AgentActionRow({
       {renderPluginUiBody(pluginUi.toolBody ? { position: 'tool.body', sessionId: fileCtx.sessionId, clientId: message.clientId, tool: toolName,
         disabled: isRemoteFileOrigin(fileCtx.origin), plugin: message.sourcePlugin?.pluginId,
         context: () => ({ tool: { clientId: message.clientId, name: toolName, input: message.toolInput, result: toolResult, status } }) } : undefined,
-      expanded && (
-        <div
-          className={cn(
-            'mx-2 mt-1 mb-1 rounded-lg px-[10px] py-2',
-            'bg-[var(--msg-user-bg)]',
-            'border border-[var(--msg-user-border)]',
-            'font-mono text-[length:calc(var(--app-code-font-size)_-_1px)] leading-[calc(var(--app-code-font-size)_+_4px)]',
-            'text-foreground',
-            'select-text cursor-text',
-          )}
-        >
-          {inlineInputText && (
-            <div>
-              <div className="mb-1 select-none font-sans text-11 font-medium text-[var(--text-tertiary)]">
-                {t(
-                  descriptor.kind === 'command'
-                    ? 'chat.agentActionRow.detail.command'
-                    : 'chat.agentActionRow.detail.input',
-                )}
-              </div>
-              <pre className="whitespace-pre-wrap break-words m-0">{inlineInputText}</pre>
-            </div>
-          )}
-          {userFacingToolResult && (
-            <>
-              {inlineInputText && (
-                <div className="my-2 h-px bg-[var(--border-default)]" />
-              )}
-              <div>
-                <div className="mb-1 select-none font-sans text-11 font-medium text-[var(--text-tertiary)]">
-                  {t('chat.agentActionRow.detail.output')}
-                </div>
-                <pre className="whitespace-pre-wrap break-words m-0 text-[var(--msg-tool-card-chevron)]">
-                  {userFacingToolResult}
-                </pre>
-              </div>
-            </>
-          )}
-          {!inlineInputText && !userFacingToolResult && (
-            <span className="text-[var(--msg-tool-card-chevron)]">
-              {descriptor.kind === 'collab'
-                ? t(
-                    status === 'running'
-                      ? 'chat.agentActionRow.status.running'
-                      : 'chat.agentActionRow.status.done',
-                  )
-                : t('chat.agentActionRow.noContent')}
-            </span>
-          )}
-        </div>
+      isInlineExpand && expanded && (
+        <ToolActivityDetails input={inlineInputText} output={userFacingToolResult}
+          inputLabel={compactDetails ? t(descriptor.kind === 'command' ? 'chat.agentActionRow.detail.command' : 'chat.agentActionRow.detail.input') : undefined}
+          outputLabel={compactDetails ? t('chat.agentActionRow.detail.output') : undefined}
+          empty={resultUnconfirmed ? t('chat.agentActionRow.status.resultUnknown') : descriptor.kind === 'collab'
+            ? t(status === 'running' ? 'chat.agentActionRow.status.running' : 'chat.agentActionRow.status.done')
+            : t('chat.agentActionRow.noContent')} />
       ))}
 
       {lightbox.kind === 'file' && (

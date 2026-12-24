@@ -108,10 +108,14 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
     expect(sendNavigate).toBeGreaterThan(sendCollab);
 
     const goalHandler = source.slice(source.indexOf('const handleCreateGoal = useCallback('));
-    const goalPending = goalHandler.indexOf('setPendingGoal(remoteSessionId, {');
-    const goalCollab = goalHandler.indexOf('remoteCollab: {', goalPending);
-    expect(goalPending).toBeGreaterThan(-1);
-    expect(goalCollab).toBeGreaterThan(goalPending);
+    const goalPayload = goalHandler.indexOf('const remoteGoal:');
+    const goalCollab = goalHandler.indexOf('remoteCollab: {', goalPayload);
+    const goalPending = goalHandler.indexOf('setPendingGoal(remoteSessionId, remoteGoal);');
+    const goalNavigate = goalHandler.indexOf('navigate(`/cc-agent/${remoteSessionId}`', goalPending);
+    expect(goalPayload).toBeGreaterThan(-1);
+    expect(goalCollab).toBeGreaterThan(goalPayload);
+    expect(goalPending).toBeGreaterThan(goalCollab);
+    expect(goalNavigate).toBeGreaterThan(goalPending);
   });
 
   it('keeps both device-link enable paths on the shared remote collab helper', () => {
@@ -144,7 +148,7 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
     expect(sessionViewSource).toContain('if (sessionHandoffPreparing) return false;');
     expect(sessionViewSource).not.toContain('if (worktreePreparing) return false;');
     expect(sessionViewSource).toContain(
-      "disabled={readOnly || remoteHandoffPreparing || session?.source === 'review'}",
+      "disabled={readOnly || remoteHandoffPreparing || session?.source === 'review' || archivedHistory}",
     );
   });
 
@@ -289,22 +293,37 @@ describe('NewMakerDraftRoute Orca worker create order', () => {
       expect(pluginSendRemember).toBeGreaterThan(-1);
       expect(sendRemember).toBeGreaterThan(-1);
       expect(goalRemember).toBeGreaterThan(-1);
+      const pluginSendCommit = source.lastIndexOf(
+        "logTag: 'draft send plugin engine',",
+        pluginSendRemember,
+      );
+      const pluginRehome = source.indexOf('await attachmentCopy', pluginSendCommit);
+      expect(pluginSendCommit).toBeGreaterThan(-1);
+      expect(pluginSendCommit).toBeLessThan(pluginSendRemember);
+      expect(pluginSendRemember).toBeLessThan(pluginRehome);
+
+      const sendCommit = source.lastIndexOf("logTag: 'draft send',", sendRemember);
+      const rehome = source.indexOf('await attachmentCopy', sendCommit);
+      expect(sendCommit).toBeGreaterThan(-1);
+      expect(sendCommit).toBeLessThan(sendRemember);
+      expect(sendRemember).toBeLessThan(rehome);
+      const goalPending = source.lastIndexOf('setPendingGoal(remoteSessionId, remoteGoal);', goalRemember);
+      expect(goalPending).toBeGreaterThan(-1);
+      expect(source.slice(goalPending, goalRemember)).not.toContain('await ');
+      expect(source.indexOf('await deliverRecoverableHandoff(remoteSessionId', goalRemember)).toBeGreaterThan(goalRemember);
       for (const [tag, remember] of [['draft send plugin engine', pluginSendRemember], ['draft send', sendRemember]] as const) {
         const commit = source.lastIndexOf(`logTag: '${tag}',`, remember);
         const rehome = source.indexOf('await attachmentCopy', commit);
         const pending = source.indexOf('setPending(remoteSessionId, {', remember);
         expect(commit).toBeGreaterThan(-1);
         expect(rehome).toBeGreaterThan(commit);
-        expect(remember).toBeGreaterThan(rehome);
+        expect(rehome).toBeGreaterThan(remember);
         expect(pending).toBeGreaterThan(remember);
         const beforeRehome = source.slice(commit, rehome);
-        const restore = /failedPreview = \(\) => \{[\s\S]*?restoreRemoteOptimisticDraft\(remoteDraftKey, recoveryFragment\(\)\);[\s\S]*?\n\s*\};/;
+        const restore = /failedPreview = \(\) => \{[\s\S]*?restoreRemoteOptimisticDraft\(remoteSessionId, recoveryFragment\(\)\);[\s\S]*?\n\s*\};/;
         expect(beforeRehome).toMatch(restore);
         expect(beforeRehome.replace(restore, '')).not.toContain('clearSubmittedDraft()');
       }
-      expect(source.lastIndexOf('setPendingGoal(remoteSessionId, {', goalRemember)).toBeGreaterThan(
-        -1,
-      );
       expect(source.match(/rememberRecoverableHandoff\(remoteSessionId, 'message'/g)).toHaveLength(
         2,
       );

@@ -149,7 +149,7 @@ export function buildPiRuntimeConfig(host: PiRuntimeConfigHost): AgentRuntimeCon
     userDataPath: host.userDataPath,
   };
   Object.defineProperty(config, 'piAutoCompactThresholdPct', {
-    get: () => DEFAULT_MODEL_COMPACTION_PCT,
+    get: () => undefined,
     enumerable: true,
     configurable: false,
   });
@@ -247,7 +247,7 @@ export function createAgentRuntimeConfigs(ports: AgentRuntimeConfigPorts) {
       configurable: false,
     });
     Object.defineProperty(config, 'autoCompactThresholdPct', {
-      get: () => DEFAULT_MODEL_COMPACTION_PCT,
+      get: () => undefined,
       enumerable: true,
       configurable: false,
     });

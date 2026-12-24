@@ -1,8 +1,6 @@
 import { LOCAL_PROJECT_DRAFT_SIDEBAR_PREFIX } from '../../../shared/ghostWorkspaceWeb';
 import type { CSSProperties } from 'react';
 
-import { NEW_MAKER_DRAFT_KEY } from './newMakerDraftKeys';
-
 const PROJECT_DRAFT_RSB_SESSION_PREFIX = '__new_maker_project_draft__:';
 
 export interface NewMakerDraftRightSidebarInput {
@@ -40,9 +38,15 @@ export function collapsedForDraftProjectChange(
     : true;
 }
 
+let draftComposerKey: string | null = null;
+
+export function setDraftRightSidebarComposerKey(composerKey: string | null): void {
+  draftComposerKey = composerKey;
+}
+
 export function composerDraftKeyForRightSidebarSession(sessionId: string): string {
   return sessionId.startsWith(PROJECT_DRAFT_RSB_SESSION_PREFIX)
-    ? NEW_MAKER_DRAFT_KEY
+    ? draftComposerKey ?? sessionId
     : sessionId;
 }
 

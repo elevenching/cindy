@@ -6,6 +6,7 @@ import { SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/sett
 import { Switch } from '@/components/ui/switch';
 import { useComposerFollowUpPreference } from '@/hooks/useComposerFollowUpPreference';
 import { useBotFollowUpPreference } from './useBotFollowUpPreference';
+import { useBotPendingTaskOpenTargetPreference } from './useBotPendingTaskOpenTargetPreference';
 import { useBotReplyTargetPreference } from './useBotReplyTargetPreference';
 
 export function BotsGlobalSettingsSection() {
@@ -21,6 +22,8 @@ export function BotsGlobalSettingsSection() {
         current: t(`settings.composer.followUp.options.${globalFollowUp.preference}`),
       })
     : t(`bots.globalSettings.followUp.hint${botFollowUp.preference === 'steer' ? 'Steer' : 'Queue'}`);
+  const openTargetSetting = useSettingDefinition(additionalSettings.botPendingTaskOpenTarget, t);
+  const openTarget = useBotPendingTaskOpenTargetPreference();
 
   return (
     <SettingsSection title={t('bots.globalSettings.title')}>
@@ -51,6 +54,23 @@ export function BotsGlobalSettingsSection() {
                 value={botFollowUp.preference}
                 onValueChange={botFollowUp.setPreference}
                 options={followUpSetting.options}
+              />
+            </div>
+          }
+        />
+        <SettingsRow
+          {...openTargetSetting.anchorProps}
+          className="cindy-segmented-row"
+          title={openTargetSetting.title}
+          hint={openTargetSetting.description}
+          trailing={
+            <div className="cindy-segmented-row-actions">
+              <SegmentedControl
+                {...openTargetSetting.controlProps}
+                aria-label={openTargetSetting.title}
+                value={openTarget.target}
+                onValueChange={openTarget.setTarget}
+                options={openTargetSetting.options}
               />
             </div>
           }

@@ -12,9 +12,10 @@ export function sessionEntryFailure(error: unknown): 'missing' | 'denied' | 'fai
   return 'failed';
 }
 
-export function SessionEntryError({ reason, onRetry, hideBack }: {
+export function SessionEntryError({ reason, onRetry, hideBack, children }: {
   reason: 'missing' | 'denied' | 'failed';
   onRetry?: () => void;
+  children?: React.ReactNode;
   hideBack?: boolean;
 }) {
   const { t } = useTranslation();
@@ -22,6 +23,7 @@ export function SessionEntryError({ reason, onRetry, hideBack }: {
   return <main className="flex h-full items-center justify-center bg-[var(--surface)] p-6">
     <section role="alert" className="w-full max-w-md text-center">
       <p className="text-14 leading-6 text-[var(--text-primary)]">{t(`ccAgent.sessionEntry.${reason}`)}</p>
+      {children && <div className="max-h-[50vh] overflow-y-auto">{children}</div>}
       <div className="mt-4 flex flex-wrap justify-center gap-2">
         {!hideBack && <Button variant="secondary" onClick={() => navigate('/cc-agent')}>{t('ccAgent.sessionEntry.back')}</Button>}
         {reason === 'failed' && onRetry ? <Button variant="secondary" onClick={onRetry}>{t('ccAgent.sessionEntry.retry')}</Button> : null}

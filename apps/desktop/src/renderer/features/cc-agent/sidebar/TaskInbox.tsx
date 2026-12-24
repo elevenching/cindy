@@ -13,6 +13,7 @@ import {
   getRemoteTurnInboxPolicy,
   useRemoteSessionActivityRevision,
 } from '@/features/device-link/remoteSessionActivityStore';
+import { useInboxAutoRuns } from '@/features/scheduler/lib/inboxAutoRuns';
 import { useActiveFollowUpSessions } from '@/features/scheduler/lib/scheduleSessionBinding';
 import { useLocalTurnInboxPolicies } from '@/state/agentIslandActivity';
 import {
@@ -39,7 +40,7 @@ import {
   sortSessionsForMainList,
   type MainListPriorityContext,
 } from '../lib/mainListModel';
-import { remoteInboxPhase, sidebarPriorityContext } from '../lib/sidebarPriorityContext';
+import { remoteInboxPhase, sidebarPriorityContext, useRemoteActiveWorkerLinks } from '../lib/sidebarPriorityContext';
 import { useRemoteRunningScheduleRows } from '@/features/device-link/remoteProjectsStore';
 
 export type TaskInboxProps = Omit<SessionEntryRowsProps, 'entries' | 'onAction'> & {
@@ -145,12 +146,14 @@ export function TaskInbox({
   }, [t]);
   const { local: localProjectInfo, remote: remoteProjectInfo } = useAllProjectInfo();
   const followingSessions = useActiveFollowUpSessions(sessions);
+  const autoRunsFor = useInboxAutoRuns();
   const localInboxPolicies = useLocalTurnInboxPolicies();
   const inflightSilencedSessions = useSyncExternalStore(
     subscribeInflightSilencedSessionIds,
     getInflightSilencedSessionIdsSnapshot,
   );
   const runningScheduleRows = useRemoteRunningScheduleRows();
+  const remoteWorkerLinks = useRemoteActiveWorkerLinks();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const pendingInteractions = useSyncExternalStore(makerChatStore.subscribeAll, pendingInteractionKey);
   const inboxContext = useMemo(() => {
@@ -161,7 +164,7 @@ export function TaskInbox({
       (session) => remoteInboxPhase(session, runningScheduleRows, pending.has(session.id)),
       { projectRemotePhasesById: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- remoteActivityRevision 代表整表远程活动
-  }, [priorityContext, sessions, pendingInteractions, remoteActivityRevision, runningScheduleRows]);
+  }, [priorityContext, sessions, pendingInteractions, remoteActivityRevision, runningScheduleRows, remoteWorkerLinks]);
   const localSettlement = useTaskInboxSettlement(rows.activeSessionId);
   const { settledWhileOpen, explicitMoves, setExplicitMoves, settleMarkedRead } = completionSettlement ?? localSettlement;
   const [completing, setCompleting] = useState<ReadonlySet<string>>(EMPTY_KEYS);
@@ -234,6 +237,7 @@ export function TaskInbox({
           projectMuted: isSessionProjectNotificationsMuted(session, remoteProjectInfo, {
             localSnapshot: localProjectInfo,
           }),
+          autoRuns: autoRunsFor(session),
         },
         now,
       );
@@ -244,7 +248,7 @@ export function TaskInbox({
     result.get('snoozed')!.sort((a, b) => taskSnoozeUntil(a) - taskSnoozeUntil(b));
     result.get('archived')!.sort((a, b) => sessionArchivedActivityMs(b) - sessionArchivedActivityMs(a));
     return { groups: result, workingByRow };
-  }, [sortedSessions, inboxContext, now, followingSessions, inflightSilencedSessions, isTeammateTask, isDispatchedTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
+  }, [sortedSessions, inboxContext, now, followingSessions, autoRunsFor, inflightSilencedSessions, isTeammateTask, isDispatchedTask, settledWhileOpen, localProjectInfo, remoteProjectInfo, localInboxPolicies]);
   const pendingCount = groups.get('inbox')!.length;
   const lastPendingCount = useRef(pendingCount);
   const workingRegistryOwnerRef = useRef<object>({});
