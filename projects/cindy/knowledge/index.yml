@@ -5,7 +5,7 @@ entryDocument: { location: scope, path: knowledge/docs/architecture/agent-bot-fu
 objects:
   - id: agent-bot
     title: Agent Bot
-    summary: Agent Bot 由模型、助手规则、目标、任务、其他工具与技能五项组成，并规定即时答复、连续追加与按需调度、只读引用、工作目录、私有回执评审、任务内对话、自动续办与收尾归档。
+    summary: Agent Bot 由模型、助手规则、目标、任务、其他工具与技能五项组成。主聊协调与答复，项目或 Bot 自身工作区的执行会话负责专业判断和实际工作。文中说明连续追加、回执核对、自动续办与收尾归档。
   - id: agent-bot-history
     title: 主聊助手会话历史与前缀缓存
     parent: agent-bot
@@ -22,7 +22,7 @@ artifacts:
     kind: document
     path: knowledge/docs/architecture/agent-bot-system-one-history.md
     objects: [agent-bot-history]
-    sources: [agent-bot-duplex-spec, duplex-direct, duplex-execution-bridge, duplex-goal-follow-up, duplex-desktop, duplex-discriminator, duplex-main-chat-tools, duplex-main-chat-tools-shared, duplex-host, duplex-router, duplex-participant-models, duplex-provider-snapshot, duplex-history-window, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
+    sources: [agent-bot-duplex-spec, duplex-direct, duplex-rules-module, duplex-execution-bridge, duplex-goal-follow-up, duplex-desktop, duplex-discriminator, duplex-main-chat-tools, duplex-main-chat-tools-shared, duplex-host, duplex-router, duplex-participant-models, duplex-provider-snapshot, duplex-history-window, duplex-routing-runtime, duplex-model-runtime, duplex-cache-diagnostics, duplex-reuse-policy, duplex-tasks]
 relations:
   - { from: agent-bot-authority, to: agent-bot-history-document, kind: guides }
 sources:

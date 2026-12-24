@@ -2088,6 +2088,66 @@ it('binds a same-batch supplement to the new execution with no guessed session i
 });
 
 
+it('repairs missing project ownership before dispatching a discussion with its screenshot', async () => {
+  const text = '结合截图评估 Cindy 目标页的布局，只讨论，不改代码。';
+  const reply = '我会请 Cindy 项目的执行会话评估这个布局。';
+  const task = { tool: 'dispatch_task', new_goal: { kind: 'question', title: '评估目标页布局' },
+    instruction: text, attachment_ids: ['input:1'] };
+  const f = await classifier(actionsBlock([{ tool: 'request_decision' }], reply),
+    actionsBlock([task]), actionsBlock([{ ...task, project_path: '/work/cindy' }]));
+  const request = f.options('layout', text, {
+    sessionTools: { ...sessionTools, projects: ['/work', '/work/cindy'] },
+    attachments: [{ id: 'input:1', name: 'layout.png', available: true, type: 'image' }],
+  });
+  const answer = await routeAgentBotInput({ ...request, scope: ['answer'], dialogue: [] });
+  expect(answer).toMatchObject({ reply, needsDecision: true, targets: [] });
+  const decision = await routeAgentBotInput({ ...request, assistantReply: reply });
+  expect(decision).toMatchObject({ targets: [{ directSession: { projectPath: '/work/cindy' },
+    instruction: text, attachmentIds: ['input:1'] }] });
+  expect(decision).not.toHaveProperty('reply');
+  expect(f.calls).toHaveLength(3);
+  expect(f.calls[2]).toContain('project_path');
+  expect(f.prompts[0]).toContain('request_decision');
+  expect(f.prompts[1]).toBe(mainChatAssistantInstructions);
+});
+
+it('does not infer a workspace from question kind after a failed repair', async () => {
+  const invalid = actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '评审页面' },
+    instruction: '评审项目页面。' }]);
+  const f = await classifier(invalid, invalid);
+  await expect(routeAgentBotInput(f.options('review', '评审项目页面。', {
+    sessionTools, assistantReply: '我会请执行会话评审页面。',
+  }))).rejects.toThrow(/project_path/);
+  expect(f.calls).toHaveLength(2);
+});
+
+it('routes non-project advice to a separate Bot session despite a recent project task', async () => {
+  const instruction = '给我一份个人读书计划。';
+  const f = await classifier(actionsBlock([{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '读书计划' },
+    project_path: null, instruction }]));
+  const decision = await routeAgentBotInput(f.options('personal', instruction, {
+    sessionTools, assistantReply: '我会请执行会话拟一份读书计划。',
+  }));
+  expect(decision).toMatchObject({ targets: [{ new: { goal: '读书计划' }, directSession: { projectPath: null }, instruction }] });
+  expect(f.calls).toHaveLength(1);
+});
+
+it('explains a prior conclusion directly and delegates only the new assessment on follow-up', async () => {
+  const explanation = '上次建议保留列表，方便比较多条记录。';
+  const instruction = '再评估运输项目的抽屉方案，先不实施。';
+  const reply = explanation + '我会请原任务评估新方案。';
+  const f = await classifier(explanation, actionsBlock([{ tool: 'request_decision' }], reply),
+    actionsBlock([{ tool: 'dispatch_task', goal_id: '运输', task_id: 'S', instruction }]));
+  const first = await routeAgentBotInput(f.options('recap', '上次给的理由是什么？', { sessionTools, dialogue: [] }));
+  expect(first).toMatchObject({ reply: explanation, targets: [] });
+  expect(first).not.toHaveProperty('needsDecision');
+  const next = f.options('follow', '重复一下理由，' + instruction, { sessionTools });
+  const answer = await routeAgentBotInput({ ...next, dialogue: [] });
+  expect(answer).toMatchObject({ needsDecision: true, reply, targets: [] });
+  const decision = await routeAgentBotInput({ ...next, scope: ['dispatch'], assistantReply: reply });
+  expect(decision).toMatchObject({ targets: [{ activityId: '运输', directSession: { sessionId: 'S' }, instruction }] });
+});
+
 it('separates a public answer from the private decision and preserves the full amended execution request', async () => {
   const f = await classifier('OK\n' + actionsBlock([{ tool: 'request_decision' }]), batchBlock([
     { event_id: 1, actions: [{ tool: 'dispatch_task', new_goal: { kind: 'question', title: '核对依赖' },

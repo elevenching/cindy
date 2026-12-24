@@ -323,6 +323,16 @@ describe('agentBotActivityPolicy', () => {
 });
 
 
+it('keeps the assessment as the deliverable throughout a design-only request', () => {
+  const goal = '讨论 Cindy 目标列表设计，只给建议。';
+  const execution = agentBotExecutionRequest([{ id: 'layout', text: goal, constraints: [] }], '');
+  expect(execution.message).toBe(goal);
+  expect(execution.context).toContain('rules and skills of the assigned workspace');
+  expect(execution.context).toContain('Do not implement changes without explicit authorization');
+  const review = goalCloseoutReview({ goal, continuable: [], idle: false, inventory: [], reports: [] });
+  expect(review).toContain('Do not require implementation or add your own recommendations');
+});
+
 it('separates scheduled review from explicit archival and retains the conditions and evidence', () => {
   const input = { goal: '验收', request: '验收通过后收尾', conditions: ['通过后'], continuable: [],
     inventory: [], reports: [], background: { quote: { text: '已通过验收' } } };

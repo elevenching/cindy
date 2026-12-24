@@ -417,7 +417,7 @@ describe('routeAgentBotInput with useMainChatTools', () => {
   it('returns long plain text without repair and repairs raw JSON envelopes instead of silently unwrapping', async () => {
     const directory = await mkdtemp(path.join(tmpdir(), 'agent-bot-tools-long-'));
     const longExplanation = '出现两条回复是因为旧协议同时要求 JSON 和工具模式，导致失败通知把上一条交付原文再次拼接。规则需要拆分提示词并放开纯答复长度限制。'.repeat(12);
-    const question = '为什么会有两条回复，是什么 bug？所以规则要做什么优化？';
+    const question = '请完整复述上次报告里提到的重复回复原因和建议。';
     try {
       const onRepairPlain = vi.fn();
       const plainRoute = await routeAgentBotInput({
@@ -1008,6 +1008,17 @@ describe('single-turn embedded cindy-actions protocol', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('requires explicit ownership even for a question and never silently falls back to the Bot workspace', async () => {
+    const buffer = makeBuffer({ inputText: '评估这个项目的方案' });
+    const new_goal = { kind: 'question', title: '评估方案' };
+    for (const args of [{ new_goal }, { new_goal, project_path: '/unknown' }]) {
+      expect(await buffer.invoke('dispatch_task', args)).toMatchObject({ ok: false, error_code: 'INVALID_ARGS' });
+    }
+    expect(buffer.hasProposals()).toBe(false);
+    expect(await buffer.invoke('dispatch_task', { new_goal, project_path: '/repo/app' })).toMatchObject({ ok: true });
+    expect(buffer.compile('评估方案。')).toMatchObject({ targets: [{ directSession: { projectPath: '/repo/app' } }] });
   });
 
   it('opens a new independent session under an existing goal when task_id is omitted and enforces boundaries', async () => {

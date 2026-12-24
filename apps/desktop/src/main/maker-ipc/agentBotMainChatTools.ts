@@ -769,7 +769,7 @@ export function createAgentBotTurnProposalBuffer(context: MainChatToolContext) {
         if ((kind !== 'question' && kind !== 'project') || !title) {
           return reject('INVALID_ARGS', 'new_goal requires kind (question|project) and title.');
         }
-        const projectPath = rawArgs.project_path === undefined ? (kind === 'question' ? null : undefined) : rawArgs.project_path;
+        const projectPath = rawArgs.project_path;
         if (projectPath === undefined || (projectPath !== null && (typeof projectPath !== 'string' || !context.sessionTools.projects.includes(projectPath)))) {
           return reject('INVALID_ARGS', 'New work requires project_path=null or an exact listed registered project path.');
         }

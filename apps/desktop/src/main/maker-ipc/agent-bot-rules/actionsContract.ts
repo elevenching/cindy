@@ -76,7 +76,7 @@ export const AGENT_BOT_MAIN_CHAT_TOOL_SPECS: readonly AgentBotToolSpec[] = [
           },
         },
         task_id: { type: 'string', description: 'Existing non-archived task session ID belonging to goal_id; omit when opening a new independent execution session under goal_id with project_path.' },
-        project_path: { type: ['string', 'null'], description: 'Registered project path for new execution (under new_goal or as a new independent session under goal_id when task_id is omitted), or null for standalone.' },
+        project_path: { type: ['string', 'null'], description: 'Required for new_goal (including questions) or a new independent session under goal_id when task_id is omitted. Exact registered project path for project work, explicit null for a separate session in the Agent Bot workspace.' },
         delivery: { type: 'string', enum: ['queue', 'steer'] },
         resume: { type: 'boolean', description: 'Set true only on explicit user resumption of a paused goal.' },
         after_delivery: {

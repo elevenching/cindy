@@ -3,6 +3,7 @@ import {
   AGENT_BOT_MAIN_CHAT_ACTION_TOOL_NAMES,
   AGENT_BOT_MAIN_CHAT_READ_TOOL_NAMES,
 } from '../../../shared/agentBotMainChatTools.js';
+import { discussionSummaryRules, reviewRules } from '../agent-bot-rules/goalRules.js';
 import {
   AGENT_BOT_INTERNAL_EVENT_ACTION_TOOL_NAMES,
   AGENT_BOT_INTERNAL_EVENT_TOOL_SPECS,
@@ -47,6 +48,32 @@ describe('agent-bot-rules unified single-protocol contracts and budgets', () => 
     expect(mainChatAssistantInstructions).toContain('visionDelivered');
     expect(mainChatAssistantInstructions).toContain('Previous attempts or rejected actions never prove dispatch; only a host receipt confirms sending.');
     expect(mainChatAssistantInstructions).toContain('messageUpdates[].attachments[]');
+  });
+
+  it('reserves original judgments for execution in both conversation and dispatch', () => {
+    const dialogue = assembleMainChatRoutingPrompt(true).instructions;
+    for (const rules of [dialogue, mainChatAssistantInstructions]) {
+      expect(rules).toContain('new professional judgment or a deliverable');
+      expect(rules).toContain('analysis, design, planning, review or recommendations');
+      expect(rules).toContain('even when the chat contains enough information or the user only wants discussion');
+      expect(rules).toContain('explain existing conclusions');
+      expect(rules).not.toMatch(/discuss plans naturally|conversation suffices to answer|answer known parts directly/i);
+    }
+    expect(dialogue).toContain('Clarify ambiguous project ownership');
+    expect(dialogue).toContain('do not propose a solution');
+    expect(mainChatAssistantInstructions).toContain('exact sessionTools.projects path');
+    expect(mainChatAssistantInstructions).toContain('project_path:null for the Agent Bot’s own workspace');
+    expect(EVENT_CONTRACT_BLOCKS.dispatch).toContain('discussion-only scope');
+  });
+
+  it('leaves the verdict to the reviewer even when a discussion is incomplete', () => {
+    expect(reviewRules.independent).toContain('Independently evaluate the proposals');
+    const summary = discussionSummaryRules('compete_and_review', true, false).join(' ');
+    expect(summary).toContain('If the assessment is missing, state that gap');
+    expect(summary).not.toContain('Give an independent verdict');
+    for (const rules of [summary, discussionSummaryRules('round_robin', false, true).join(' ')]) {
+      expect(rules).toContain('Never add your own verdict or proposal');
+    }
   });
 
   it('keeps a dispatch acknowledgement brief without shortening the execution request', () => {

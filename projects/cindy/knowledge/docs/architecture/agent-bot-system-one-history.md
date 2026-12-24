@@ -4,21 +4,30 @@
 
 ## 1. 两条会话怎样接力
 
-普通聊天只调用答复会话。需要执行时，按图中 ① 到 ④ 读。宿主收到任务回执后，还会把验证证据交给调度会话判断。
+普通聊天、澄清和解释已有结论只调用答复会话。需要新判断时，即使只是讨论方案，也要经过调度。图中两条执行路径按工作归属选择，均由宿主校验后派发。
 
 ```mermaid
 flowchart TD
-    A["答复会话"] -->|① 答复和标记| H["Cindy 宿主"]
-    H -->|② 原话和答复| D["调度会话"]
-    D -->|③ 动作提议| H
-    H -->|④ 下次带回进展| A
+    A["答复会话"] -->|轻量问答或已知结论| R["直接答复"]
+    A -->|简述意图并附标记| H["宿主转交原话和答复"]
+    H --> D["调度会话匹配目标与任务"]
+    D -->|提出动作| V["宿主校验授权和归属"]
+    V -->|项目工作| P["对应项目的执行会话"]
+    V -->|非项目工作| B["Bot 自身工作区的执行会话"]
+    P --> E["宿主接收结论与证据"]
+    B --> E
+    E --> F["核对后转达或续办"]
     classDef focus fill:#dbf3ec,stroke:#21775f,color:#134a3c
     classDef normal fill:#f1f5f9,stroke:#94a3b8,color:#1e293b
-    class H focus
-    class A,D normal
+    class P,B focus
+    class A,D,H,V,R,E,F normal
 ```
 
 **答复 → 调度。** 答复会话只写面向用户的文字，需要工作或修改待办时附内部标记 `request_decision`。宿主把用户原文 `ownerMessage` 和已发布的 `assistantReply` 一起交给调度。答复提供背景，授权以用户指令为准。
+
+**调度 → 执行。** 调度按用户期望的成果匹配目标，再按项目归属选择执行会话。继续已有任务时使用所属目标和任务编号。新开会话时，`project_path` 填登记项目的准确路径，非项目工作显式填 `null`，由宿主按 Bot 身份解析工作目录。问答类目标同样要指定归属。新目标漏填路径时，后台调度有一次纠错机会，仍未补全就停止派发。用户所指的项目有歧义时，答复会话先澄清。
+
+例如用户先问“上次为什么推荐抽屉”，答复会话可以从已发布的报告中解释。若再问“结合新截图，原建议还合适吗”，就需要把新截图和问题交给项目执行会话重新评估。历史里有完整方案也不能代替本轮评估，更不能授权实施。
 
 **调度 → 答复。** 调度提出 `cindy-actions`，宿主记录受理、派发和实际执行结果。下次提问时，答复会话获得公开消息、目标与任务变化。宿主不会把整段动作草稿和私有评审原文复制回来。若派发失败，助手不能根据自己的承诺说任务已开始。
 
@@ -120,4 +129,7 @@ flowchart TD
 
 ## 实现入口
 
-桌面端代码位于 `apps/desktop/src/main/maker-ipc/`。`agentBotDuplex.ts` 处理追加与答复次序，`register.ts` 装配事实和模型路由，`agentBotLedger.ts` 读取可见历史，`agentBotRoutingWindow.ts` 计算近期窗口，`agentBotRoutingHistory.ts` 维护增量和检查点，`agentBotRoutingRuntime.ts` 复用运行实例。`System 1` 是旧实现对调度会话的称呼。
+桌面端代码位于 `apps/desktop/src/main/maker-ipc/`。
+
+- `agent-bot-rules/promptBlocks.ts` 定义答复和调度共用的职责边界。`agentBotDuplex.ts` 处理追加与答复次序，`agentBotMainChatTools.ts` 校验目标和项目归属，`register.ts` 装配模型路由并解析执行工作目录。
+- `agentBotLedger.ts` 读取可见历史，`agentBotRoutingWindow.ts` 计算近期窗口，`agentBotRoutingHistory.ts` 校验调度结果并维护增量和检查点，`agentBotRoutingRuntime.ts` 复用运行实例。`System 1` 是旧实现对调度会话的称呼。

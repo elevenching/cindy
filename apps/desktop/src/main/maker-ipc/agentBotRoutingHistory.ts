@@ -594,10 +594,15 @@ function readDialogue(output: string): Route {
   return { targets: [], moveInputIds: [], reply, needsDecision: true };
 }
 
-function requireTaskInstructions(actions: readonly unknown[]) {
-  if (actions.some(action => isRecord(action) && action.tool === 'dispatch_task'
-    && (typeof action.instruction !== 'string' || !action.instruction.trim()))) {
-    throw new AgentBotDecisionProblem('assignment', 'Each dispatch_task needs a scoped instruction for the executor.');
+function requireTaskAssignments(actions: readonly unknown[]) {
+  for (const action of actions) {
+    if (!isRecord(action) || action.tool !== 'dispatch_task') continue;
+    if (typeof action.instruction !== 'string' || !action.instruction.trim()) {
+      throw new AgentBotDecisionProblem('assignment', 'Each dispatch_task needs a scoped instruction for the executor.');
+    }
+    if (action.new_goal && action.project_path === undefined) {
+      throw new AgentBotDecisionProblem('assignment', 'Set project_path for each new_goal to the exact registered project path, or null only for non-project work.');
+    }
   }
 }
 
@@ -735,7 +740,7 @@ async function evaluateBatchOutput(
       if (row.reply?.trim() || (requests.length === 1 && !row.actions.length)) {
         throw new AgentBotDecisionProblem('format', 'Return only the requested decision. Do not repeat the public answer.');
       }
-      requireTaskInstructions(row.actions);
+      requireTaskAssignments(row.actions);
       if (row.actions.some(action => isRecord(action) && action.tool === 'dispatch_task'
         && Array.isArray(action.constraints) && action.constraints.length > 0)) {
         throw new AgentBotDecisionProblem('assignment',
@@ -1394,7 +1399,7 @@ async function routeWindow(
       if (parsed.actions.some(action => isRecord(action) && action.tool === 'batch_decision')) {
         return evaluateBatchOutput(output, scoped, events);
       }
-      requireTaskInstructions(parsed.actions);
+      requireTaskAssignments(parsed.actions);
       const { route } = await evaluateEmbeddedActionList(parsed.actions, '', buffer, { allowReply: false });
       return { routes: [route], saved: [{ inputId: options.input.clientId, route }] };
     }

@@ -9,10 +9,11 @@ testing:
     location:
       kind: service
       service: desktop
-    purpose: 核对主聊原文与增量续接、单次分工、回执接力、交付后收尾、启动失败、上下文隔离、活动展示和模型用量传递。将
+    purpose: 核对主聊答复与专业判断的分工、执行会话归属、原文与增量续接、单次分工、回执接力、交付后收尾、启动失败、上下文隔离、活动展示和模型用量传递。将
       CINDY_TEST_CODEX_BINARY 指向仓库锁定的 Codex 可执行文件，核实本地代理集成用例没有跳过。
     sourcePaths:
       - src/main/maker-ipc/agentBot*.ts
+      - src/main/maker-ipc/agent-bot-rules/**
       - src/main/maker-ipc/buddyActivity.ts
       - src/main/maker-ipc/agent-input-coordinator.ts
       - src/main/maker-ipc/botProjectTemplate.ts
@@ -110,6 +111,7 @@ testing:
     purpose: 用专用测试伙伴检查用户意图、活动投递、调整、交付和讨论证据。真实模型调用与离线测试分开执行。
     sourcePaths:
       - src/main/maker-ipc/agentBot*.ts
+      - src/main/maker-ipc/agent-bot-rules/**
       - src/main/maker-ipc/buddyActivity.ts
       - src/main/maker-ipc/agent-input-coordinator.ts
       - src/main/maker-ipc/botProjectTemplate.ts
@@ -135,6 +137,9 @@ testing:
           核对真实清单、进度、正式提交和归档。再恢复原活动并仅归档，重新核对未重复清理。不得使用工作活动或真实交付物。
         - 再用 --handoff-inputs 在单独主聊测试非项目执行、沿用原会话及收尾。等每次交付后，按 pinned 指向原活动。用
           --handoffs 核对交付证据、差额和执行归档。
+        - 在独立测试主聊中，针对已登记的测试项目附虚构截图，询问“目标页用抽屉还是独立页？只讨论，不开发，先保留目标”。检查首答只说明意图，项目执行会话收到截图与限制，给出依据且没有修改文件。
+        - 追问“上次建议的理由是什么”，确认仅转述已有结论。再附新截图问“原建议还适合吗”，确认新评估交回原项目目标。另请拟个人读书计划，核对任务使用该
+          Bot 自己工作区的独立执行会话，未借用测试项目。
         - 用两个独立活动各接收一份虚构附件，再各自补充一份更正。核对四次交付的金额或件数、差额、活动和执行会话的实际输入。每条只传指定附件，原执行会话保持不变。
         - 仓库根运行 pnpm ui:check --page agent-bot-status --case all --locale
           zh-CN,en --theme all。核对窄屏和正常宽度，未派发失败有提示但无活动链接，已绑定和旧活动可以查看。
