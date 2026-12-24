@@ -165,6 +165,7 @@ interface ActivityContext {
   verificationAssignmentId?: string;
   receiptCollectionAttempted?: boolean;
   coordinatedContinuations?: string[];
+  resourceAssignment?: { inputId: string; key: string };
   signal?: { revision: number; progress: string };
   conclusion?: string;
   evidence?: string;
@@ -685,6 +686,8 @@ function commitContinuation(ports: ReceiptPorts, row: Row, context: ActivityCont
     recoveredInputId: undefined, decisionAnswer: undefined, dismissedDecisionInputId: undefined, workerWait: undefined, cancellation: undefined,
     coordinatedContinuations,
     ...(context.duplex && { duplex: { ...context.duplex, activeAssignmentIds: [intent.inputId].slice(-8) } }),
+    resourceAssignment: intent.coordinationKey?.startsWith('goal-resolve:')
+      ? { inputId: intent.inputId, key: intent.coordinationKey } : undefined,
     assignmentInputId: intent.inputId, assignmentSenderId: intent.senderSessionId,
     checkpoint: undefined, missingReceipt: context.missingReceipt && { ...context.missingReceipt, needsAction: false },
   }, intent.resumeWorkers || (context.followUp && row.acceptedAt === null) ? 'working' : 'retrying',

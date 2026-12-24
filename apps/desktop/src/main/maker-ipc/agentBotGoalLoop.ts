@@ -1,3 +1,4 @@
+import { resolutionFor, type CloseoutResource } from './agentBotCloseoutResources.js';
 import { goalDispatchTarget, isGoalDispatch, type GoalTask, type GoalDispatchAction, type goalObjective } from './agentBotGoalContext.js';
 import type { ProjectObservation } from './agentBotProjectFacts.js';
 import { buildGoalLoopReview } from './agent-bot-rules/goalRules.js';
@@ -106,6 +107,8 @@ export interface AgentBotGoalLoopFacts {
   retryTarget?: GoalTask;
   objective?: ReturnType<typeof goalObjective>;
   availableTasks?: GoalTask[];
+  resources?: CloseoutResource[];
+  resourceOwners?: GoalTask[];
   history?: { activityId: string; revision: number; title: string; phase: string; conclusion?: string; endedAt?: number }[];
   closeout?: {
     phase: string;
@@ -379,6 +382,8 @@ export function sameGoalDecisionFacts(before: AgentBotGoalLoopFacts, after: Agen
     && before.targetState === after.targetState && before.goal === after.goal
     && JSON.stringify(before.requests) === JSON.stringify(after.requests)
     && JSON.stringify(before.objective) === JSON.stringify(after.objective)
+    && JSON.stringify(before.resourceOwners) === JSON.stringify(after.resourceOwners)
+    && JSON.stringify(before.resources) === JSON.stringify(after.resources)
     && JSON.stringify(before.availableTasks) === JSON.stringify(after.availableTasks)
     && JSON.stringify(before.executions.map(entry => entry.observation)) === JSON.stringify(after.executions.map(entry => entry.observation))
     && JSON.stringify(before.retryTarget) === JSON.stringify(after.retryTarget);
@@ -411,10 +416,10 @@ export function readAgentBotGoalLoopDecision(raw: string): AgentBotGoalLoopDecis
   if (keys.some(key => !['action', 'summary', 'reply', 'taskId'].includes(key))) throw new Error('Invalid goal loop decision.');
   const action = value.action;
   const summary = typeof value.summary === 'string' ? value.summary.trim() : '';
-  if (!['deliver', 'closeout_and_archive', 'closeout', 'retry', 'advance', 'verify', 'wait_user', 'complete'].includes(action as string)
+  if (!['deliver', 'closeout_and_archive', 'closeout', 'retry', 'advance', 'verify', 'resolve', 'wait_user', 'complete'].includes(action as string)
     || !summary || summary.length > 300) throw new Error('Invalid goal loop decision.');
   const taskId = value.taskId;
-  if (action === 'advance' || action === 'verify') {
+  if (isGoalDispatch(String(action)) && action !== 'retry') {
     if (typeof taskId !== 'string' || !taskId.trim() || taskId.length > 256) throw new Error('Missing goal task.');
   } else if (taskId !== undefined) throw new Error('Unexpected goal task.');
   const reply = value.reply;
@@ -475,6 +480,10 @@ export function authorizeAgentBotGoalLoopDecision(loop: AgentBotGoalLoop, decisi
     return { ok: false, reason: real[0]!.code, intermediate: false, blocker: real[0], blockers: real };
   }
   if (isGoalDispatch(decision.action)) {
+    if (decision.action === 'resolve' && (loop.requirement === 'deliver' || !deliveredExecution
+      || facts.archived || facts.scheduledWait || !resolutionFor(facts.resources, goalDispatchTarget(decision, facts)))) {
+      return { ok: false, reason: 'retry_scope_changed', intermediate: false };
+    }
     if (decision.action !== 'retry' && !goalDispatchTarget(decision, facts)) {
       return { ok: false, reason: 'retry_scope_changed', intermediate: false };
     }
@@ -630,6 +639,18 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
       summary, blockers, decision: loop.progress.decision,
     };
     const nextEvents = [...loop.events, event].slice(-MAX_AGENT_BOT_GOAL_LOOP_EVENTS);
+    const ownedBlocker = blockers.some(blocker => blocker.sessionId && facts.availableTasks?.some(
+      task => task.sessionId === blocker.sessionId));
+    if (!retryable && ownedBlocker && deliveredExecution && facts.canRetry
+      && loop.progress.retryAttempts < MAX_AGENT_BOT_GOAL_LOOP_RETRIES
+      && !loop.events.some(previous => previous.kind === 'closeout_result' && previous.outcome === 'blocked'
+        && previous.key.startsWith('closeout_result:' + loop.progress.decisionEventKey + ':'))) {
+      const reassess = await save({ ...loop, state: 'deciding', updatedAt: at, events: nextEvents,
+        progress: { ...loop.progress, phase: 'deciding', decision: undefined, decisionKey: undefined,
+          decisionEventKey: undefined, blockers, summary, updatedAt: at } });
+      scheduleDelayed(loop.rootId, 0);
+      return reassess;
+    }
     if (retryable) {
       const next: AgentBotGoalLoop = { ...loop, state: 'closing', updatedAt: at, events: nextEvents,
         progress: { ...loop.progress, phase: 'closing', closeoutAttempts: attempts, blockers, updatedAt: at } };
@@ -830,6 +851,18 @@ export function createAgentBotGoalLoopRuntime(ports: AgentBotGoalLoopPorts) {
     if (loop.state === 'waiting_user' && loop.progress.retryAttempts >= MAX_AGENT_BOT_GOAL_LOOP_RETRIES
       && (isGoalDispatch(loop.progress.decision ?? '') || loop.progress.decision === 'wait_user')) return;
     if (facts.busy && facts.executions.length && !deliveredExecutionFacts(facts)) return;
+    if (loop.requirement !== 'deliver' && deliveredExecutionFacts(facts)
+      && facts.resources?.some(resource => resource.state === 'busy') && !facts.planMode && facts.permissionMatches
+      && (loop.state !== 'waiting_user' || isRecoverableSystemWait(loop))) {
+      await waitForSystem(loop, facts, [{ code: 'busy' }]);
+      scheduleDelayed(rootId, 30_000);
+      return;
+    }
+    if (loop.state === 'waiting_system' && facts.resources?.length && !facts.busy && !facts.scheduledWait
+      && !facts.unroutedInputs && loop.progress.decisionKey) {
+      loop = await save({ ...loop, state: 'deciding', progress: { ...loop.progress, phase: 'deciding',
+        decision: undefined, decisionKey: undefined, decisionEventKey: undefined, blockers: undefined } });
+    }
     const observed = deriveAgentBotGoalLoopEvent(loop, facts, now());
     if (observed) {
       const appended = appendAgentBotGoalLoopEvent(loop, observed);

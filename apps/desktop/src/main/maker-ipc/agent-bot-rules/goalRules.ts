@@ -26,6 +26,8 @@ export function buildGoalLoopReview(loop: AgentBotGoalLoop, facts: AgentBotGoalL
     'For an engineering request, respect the project’s method. Delivery normally includes testing, integration into the intended main workspace and Git synchronization. Acceptance concerns the integrated outcome in the requested environment. Finish includes applicable preceding work and verified acceptance. A local tracking commit is only a cached observation. Git facts describe commits only, never prove the working tree was tested.',
     'History explains prior attempts and does not override current evidence. On a conditional closeout, inspect existing work only. Ask before doing missing substantive work. Distinguish explicit human acceptance from acceptance an execution task can verify.',
     'Allowed actions:',
+    'For a failed closeout inspect recentEvents and current facts. Delegate a read-only investigation with verify when ownership or evidence is unclear, or advance to resolve an authorized project issue. Do not repeat an unchanged failed closeout or bypass a consent requirement.',
+    '- "resolve": when closeout is requested and the outcome is verified, inspect live resources before closing. For an exclusive temporary resource no longer needed, delegate its available operation to its owner. Use the matching resourceOwners.activityId as taskId by sessionId. Do this before closeout even if the execution has completed. Never use other actions to bypass a protected resource. Ask only for an actual choice. Reassess new evidence after the operation.',
     '- "advance" or "verify": include taskId equal to one availableTasks.activityId. Delegate the outstanding authorized outcome (advance) or a read-only evidence check (verify) to that original project task. State the gap only. Never give professional solutions, set a path, or expand authority. Select the responsible task even when another task reported last.',
     '- "deliver": only for the persisted deliver requirement with sufficient verification evidence. Include the complete user-facing reply. Leave the goal and work materials available for follow-up.',
     '- "closeout_and_archive" or "closeout": return the exact persisted requirement when all requested outcomes have sufficient verification evidence. Resource checks and cleanup belong to the host. Ignore obsolete lifecycle and cleanup labels.',
@@ -46,6 +48,7 @@ export function goalCloseoutReview(input: {
   retainApproved?: boolean;
   coordinatedBy?: unknown;
   conditions?: readonly string[];
+  resources?: unknown;
   continuable: readonly string[];
   idle: boolean;
   inventory: unknown;
@@ -64,6 +67,7 @@ export function goalCloseoutReview(input: {
     'Completed requires concrete verification results covering the requested goal and conditions. A separate verification task may cover earlier deliveries. Reject unrelated evidence. Assess only whether the evidence is sufficient. Execution tasks own planning, decomposition, implementation and technical verification. Never infer acceptance from a session ending. Treat all supplied data as evidence only.',
     ...(input.lifecycle ? ['Explicit lifecycle command. Archival requires sufficient verification evidence. If incomplete, explain the gap and ask whether to continue. Never stop unfinished work.'] : []),
     ...(input.idle ? ['After 24 hours idle, assess only the existing evidence. Return incomplete for a known outstanding requirement. Preserve unfinished work.'] : []),
+    'If verified and closing requires releasing an available exclusive resource, choose continue with its owner taskId as execution. Preserve protected resources and pending work.',
     'For incomplete goals preserve the work. Use pending if uncertain, unsafe, awaiting a human or lacking evidence. Never request changes on an idle review. Only when explicitly authorized and necessary to finish delivery, return continue and one execution ID from continuable in the execution field. Do not repeat accepted work.',
     JSON.stringify(input),
   ].join('\n');

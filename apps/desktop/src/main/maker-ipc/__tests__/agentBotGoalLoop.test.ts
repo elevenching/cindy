@@ -1413,3 +1413,81 @@ it('reconsiders a blocked disposition once when the set of ended tasks changes, 
   expect(closeout).toHaveBeenCalledTimes(1);
   expect(history[0]?.phase).toBe('failed');
 });
+
+it('waits for an occupied resource, delegates release to its owner and archives only on a fresh result', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const task = { activityId: 'task', sessionId: 'exec', revision: 1, title: 'Preview' };
+  const resource = { id: 'preview', kind: 'server', sessionId: 'exec', observations: ['idle'],
+    state: 'available' as const, operation: 'stop_preview' };
+  const facts = baseFacts({ canRetry: true, availableTasks: [task], resources: [{ ...resource, state: 'busy' }] });
+  const retry = vi.fn(async () => ({ ok: true }));
+  const closeout = vi.fn(async () => ({ status: 'archived' as const, archived: true }));
+  const review = vi.fn(async () => JSON.stringify(facts.resources?.length
+    ? { action: 'resolve', taskId: 'task', summary: '释放预览服务' }
+    : { action: 'closeout_and_archive', summary: '已释放' }));
+  const { runtime } = runtimeFor({ facts: async () => facts, review, retry, closeout });
+  await runtime.advance(ROOT);
+  expect(review).not.toHaveBeenCalled();
+  expect((await readAgentBotGoalLoop(owner(), 'lead', ROOT))?.progress.retryAttempts).toBe(0);
+  facts.resources = [resource];
+  await runtime.advance(ROOT);
+  await runtime.advance(ROOT);
+  expect(retry).toHaveBeenCalledTimes(1);
+  expect(closeout).not.toHaveBeenCalled();
+  facts.executionKey = 'fresh';
+  facts.resources = [];
+  await runtime.advance(ROOT);
+  expect(closeout).toHaveBeenCalledTimes(1);
+  expect((await readAgentBotGoalLoop(owner(), 'lead', ROOT))?.state).toBe('satisfied');
+});
+
+it('rejects release without an authorized current owner and discards a raced decision', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  const loop = await seedLoop();
+  const task = { activityId: 'task', sessionId: 'exec', revision: 1, title: 'Preview' };
+  const resource = { id: 'preview', kind: 'server', sessionId: 'exec', observations: [],
+    state: 'available' as const, operation: 'stop_preview' };
+  const facts = baseFacts({ canRetry: true, availableTasks: [task], resources: [resource] });
+  const decision = readAgentBotGoalLoopDecision('{"action":"resolve","taskId":"task","summary":"释放预览服务"}');
+  for (const patch of [{ sessionId: 'elsewhere' }, { operation: undefined }, { state: 'protected' as const }]) {
+    expect(authorizeAgentBotGoalLoopDecision(loop, decision, { ...facts, resources: [{ ...resource, ...patch }] }).ok).toBe(false);
+  }
+  expect(authorizeAgentBotGoalLoopDecision({ ...loop, requirement: 'deliver' }, decision, facts).ok).toBe(false);
+  const retry = vi.fn();
+  const { runtime } = runtimeFor({ facts: async () => ({ ...facts }), retry, closeout: vi.fn(), review: async () => {
+    facts.resources = [];
+    return JSON.stringify(decision);
+  } });
+  await runtime.advance(ROOT);
+  expect(retry).not.toHaveBeenCalled();
+});
+
+it('returns a new scoped closeout blocker to review without looping on the same evidence', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  await seedLoop();
+  const facts = baseFacts({ canRetry: true, availableTasks: [
+    { activityId: 'task', sessionId: 'exec', revision: 1, title: 'Preview' },
+  ] });
+  const closeout = vi.fn(async () => ({ status: 'blocked' as const, archived: false,
+    blockers: [{ code: 'files', sessionId: 'exec' }] }));
+  const review = vi.fn(async () => JSON.stringify({ action: 'closeout_and_archive', summary: '已验收' }));
+  const { runtime } = runtimeFor({ facts: async () => facts, review, closeout });
+  await runtime.advance(ROOT);
+  await runtime.advance(ROOT);
+  await runtime.advance(ROOT);
+  expect(review).toHaveBeenCalledTimes(2);
+  expect((await readAgentBotGoalLoop(owner(), 'lead', ROOT))?.state).toBe('waiting_user');
+});
+
+it('scopes a previous owner to release without granting general project work', async () => {
+  insertGoal({ afterDelivery: 'closeout_and_archive' });
+  const loop = await seedLoop();
+  const task = { activityId: 'older', sessionId: 'owner', revision: 2, title: 'Preview' };
+  const facts = baseFacts({ canRetry: true, availableTasks: [], resourceOwners: [task],
+    resources: [{ id: 'preview', kind: 'server', sessionId: 'owner', observations: [],
+      state: 'available', operation: 'stop_preview' }] });
+  const decision = readAgentBotGoalLoopDecision('{"action":"resolve","taskId":"older","summary":"释放预览服务"}');
+  expect(authorizeAgentBotGoalLoopDecision(loop, decision, facts).ok).toBe(true);
+  expect(authorizeAgentBotGoalLoopDecision(loop, { ...decision, action: 'advance' }, facts).ok).toBe(false);
+});

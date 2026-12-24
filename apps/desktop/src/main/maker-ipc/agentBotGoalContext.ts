@@ -1,16 +1,17 @@
 export type GoalTask = { activityId: string; sessionId: string; title: string; revision: number };
-export type GoalDispatchAction = 'advance' | 'verify' | 'retry';
+export type GoalDispatchAction = 'advance' | 'verify' | 'resolve' | 'retry';
 
 export function isGoalDispatch(action: string): action is GoalDispatchAction {
-  return action === 'advance' || action === 'verify' || action === 'retry';
+  return action === 'resolve' || action === 'advance' || action === 'verify' || action === 'retry';
 }
 
 export function goalDispatchTarget(decision: { action: string; taskId?: string }, scope: {
-  retryTarget?: GoalTask; availableTasks?: GoalTask[];
+  retryTarget?: GoalTask; availableTasks?: GoalTask[]; resourceOwners?: GoalTask[];
 }) {
   if (decision.action === 'retry') return scope.retryTarget;
   if (!isGoalDispatch(decision.action) || !decision.taskId) return;
-  const candidates = scope.availableTasks?.filter(task => task.activityId === decision.taskId);
+  const tasks = decision.action === 'resolve' ? scope.resourceOwners ?? scope.availableTasks : scope.availableTasks;
+  const candidates = tasks?.filter(task => task.activityId === decision.taskId);
   return candidates?.length === 1 ? candidates[0] : undefined;
 }
 
