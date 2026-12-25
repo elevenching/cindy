@@ -2260,9 +2260,22 @@ it('keeps review and implementation policies independent across batch repairs', 
 it('records explicit scoped abandonment without accepting fabricated instructions or authorizing worktree deletion', () => {
   const instruction = 'Abandon the prototype and finish.';
   const review = { status: 'abandoned', instruction, outcome: 'prototype', summary: 'The user abandoned the prototype.' };
-  expect(readGoalCloseoutDecision(JSON.stringify(review), [], [instruction])).toEqual({ status: 'abandoned', outcome: 'prototype', summary: review.summary });
-  expect(() => readGoalCloseoutDecision(JSON.stringify(review), [], ['Finish.'])).toThrow();
-  expect(() => readGoalCloseoutDecision(JSON.stringify(review), [], ['Do not ' + instruction])).toThrow();
-  expect(() => readGoalCloseoutDecision(JSON.stringify({ ...review, summary: 'Done.' }), [], [instruction])).toThrow();
-  expect(() => readGoalCloseoutDecision(JSON.stringify({ ...review, discard: true }), [], [instruction])).toThrow();
+  expect(readGoalCloseoutDecision(JSON.stringify(review), [], instruction)).toEqual({ status: 'abandoned', outcome: 'prototype', summary: review.summary });
+  expect(() => readGoalCloseoutDecision(JSON.stringify(review), [], 'Finish.')).toThrow();
+  expect(() => readGoalCloseoutDecision(JSON.stringify(review), [], 'Do not ' + instruction)).toThrow();
+  expect(() => readGoalCloseoutDecision(JSON.stringify({ ...review, summary: 'Done.' }), [], instruction)).toThrow();
+  expect(() => readGoalCloseoutDecision(JSON.stringify({ ...review, discard: true }), [], instruction)).toThrow();
+});
+
+it('requires a current direct decision naming the same outcome even when the model quotes the request exactly', () => {
+  const review = (instruction: string, direct: string | undefined) => readGoalCloseoutDecision(JSON.stringify({
+    status: 'abandoned', instruction, outcome: '原型', summary: '用户已放弃原型。',
+  }), [], direct);
+  for (const text of ['收尾', '归档', '好', '不要放弃原型并收尾', '放弃原型吗？', '放弃报告并收尾', '“放弃原型并收尾”', '放弃原型但先别收尾']) {
+    expect(() => review(text, text)).toThrow(/abandonment/);
+  }
+  const command = '放弃原型并收尾';
+  expect(() => review(command, undefined)).toThrow(/abandonment/);
+  expect(() => review(command, '收尾')).toThrow(/abandonment/);
+  expect(review(command, command)).toMatchObject({ status: 'abandoned', outcome: '原型' });
 });

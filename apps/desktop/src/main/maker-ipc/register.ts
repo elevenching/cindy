@@ -189,7 +189,7 @@ import { agentBotCoordinator, discussionEvidence, readAgentBotDiscussionPost, re
 import { clearAgentBotCacheDiagnostics } from '../maker-host/agent-bot-cache-diagnostics.js';
 import { captureClaudeModelWait } from '../maker-host/claude-model-wait.js';
 import { subscribeCodexTurnProgress } from '../maker-host/codex-turn-progress.js';
-import { goalCloseoutReview, readGoalCloseoutDecision } from './agentBotGoalReview.js';
+import { goalCloseoutReview, MissingAbandonmentDecision, readGoalCloseoutDecision } from './agentBotGoalReview.js';
 import { directResultFallbackText, mainChatNotice, publicReply, selectDirectTasks, type DirectResult, type ExecutionEvent } from './agentBotDirect.js';
 import { AGENT_BOT_MAIN_CHAT_READ_TOOL_SPECS, formatAgentBotActionFailureLine } from './agentBotMainChatTools.js';
 import { createExecutionBridge, pauseExecutionGoal, recentExecutionChats } from './agentBotExecutionBridgeCore.js';
@@ -20732,10 +20732,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           reports: (checkpoint ? load.projects : load.reports).map(project => ({ id: project.activityId, title: project.view.title, phase: project.view.phase,
             conclusion: project.conclusion?.slice(0, 2500), evidence: project.evidence?.slice(0, 1500) })),
           checkpoint: report?.activity, background: material ? material.background : undefined });
-        const decision = args.acceptedEvidence && args.afterDelivery && !blockers.length
-          ? { status: 'completed' as const, summary: args.acceptedEvidence }
-          : readGoalCloseoutDecision(await reviewGoal(owner, sessionId, rootId, prompt, signal), ids,
-            [...requests.slice(-16).map(goal => goal.text), args.part ?? args.ownerText ?? '']);
+        let decision: ReturnType<typeof readGoalCloseoutDecision>;
+        try {
+          decision = args.acceptedEvidence && args.afterDelivery && !blockers.length
+            ? { status: 'completed', summary: args.acceptedEvidence }
+            : readGoalCloseoutDecision(await reviewGoal(owner, sessionId, rootId, prompt, signal), ids,
+              material && !args.idleReview && !args.coordinationBatchId ? material.directRequest : undefined);
+        } catch (error) {
+          if (!(error instanceof MissingAbandonmentDecision)) throw error;
+          decision = { status: 'pending', summary: t('bots.activity.outcomeChoice') };
+        }
         await assertCurrent();
         await resources.currentProjects();
         let text = decision.summary;

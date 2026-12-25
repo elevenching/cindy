@@ -436,7 +436,9 @@ export async function readAgentBotCloseoutMaterial(
   const original = extractPlainText(source.content);
   const mixed = (binding?.targets?.length ?? 0) > 1;
   const authoredText = resolveAgentBotTargetText(target, original, mixed);
-  return { files, background, authoredText };
+  const directRequest = !mixed && !binding.receipt && !binding.systemEvent && !target.sharedRequest
+    && original.trim() === authoredText?.trim() ? original.trim() : undefined;
+  return { files, background, authoredText, directRequest };
 }
 
 export function resolveAgentBotTargetText(

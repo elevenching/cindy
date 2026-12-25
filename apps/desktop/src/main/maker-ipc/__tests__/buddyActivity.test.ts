@@ -4054,7 +4054,7 @@ it('passes only the closeout target’s evidence and rejects missing selected at
   const owner = { db, assertCurrent: () => undefined };
   const scope = { sessionId: 'lead', botId: 'bot', clearedAt: null, inputId: 'close', rootId: 'a' };
   expect(await readAgentBotCloseoutMaterial(owner, scope)).toMatchObject({
-    files: [first, proof], background: { quote: { id: 'quoted', text: 'Approved screenshot' } }, authoredText: 'If approved, close out',
+    directRequest: undefined, files: [first, proof], background: { quote: { id: 'quoted', text: 'Approved screenshot' } }, authoredText: 'If approved, close out',
   });
   expect(await readAgentBotCloseoutMaterial(owner, { ...scope, rootId: 'b' }))
     .toMatchObject({ files: [second] });
@@ -5393,4 +5393,20 @@ it.each([true, false])('reconciles a stranded project once and protects active, 
   expect(await read(orphan.sessionId)).toEqual(paused);
   for (const project of [live, done, stopped]) expect((await read(project.sessionId)).phase).toBe('working');
   expect(error).not.toHaveBeenCalled();
+});
+
+it('keeps a routed instruction out of direct abandonment evidence unless the complete user text matches', async () => {
+  const owner = { db, assertCurrent: () => undefined };
+  const command = '放弃原型并收尾';
+  for (const [inputId, text] of [['plain', command], ['negated', '不要' + command], ['generic', '收尾']] as const) {
+    const target = { rootId: 'prototype', state: 'running', instruction: command, intent: 'closeout' };
+    const meta = { buddyParallel: { surface: 'agent-duplex', rootId: 'prototype', state: 'running', targets: [target] } };
+    sqlite.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at)
+      VALUES (?, 'lead', ?, 'user', ?, ?, 20)`).run(inputId, inputId, text, JSON.stringify(meta));
+    const material = await readAgentBotCloseoutMaterial(owner, {
+      sessionId: 'lead', botId: 'bot', clearedAt: null, inputId, rootId: 'prototype',
+    });
+    expect(material?.authoredText).toBe(command);
+    expect(material?.directRequest).toBe(inputId === 'plain' ? command : undefined);
+  }
 });
