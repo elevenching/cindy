@@ -188,3 +188,38 @@ it('does not retire a recycle request from another generation at the same path',
   expect(getForRead(id)).toBeNull();
   expect(await readRecycleRecord(meta.path)).toEqual(unrelated);
 }, 30_000);
+
+it('rechecks the managed checkout in quarantine and removes only a verified disposable checkout', async () => {
+  const { canRecycleCloseoutCheckout, cleanupCloseoutWorktree } = await import('../../maker-ipc/agentBotActivityCloseout');
+  const { repo } = await reserve();
+  await fs.writeFile(path.join(repo, '.gitignore'), 'node_modules/\n');
+  git(repo, 'add', '.gitignore');
+  git(repo, 'commit', '-qm', 'ignore installed dependencies');
+  const sessionId = randomUUID();
+  const response = await createWorktree({ sessionId, baseRepo: repo, sourceBranch: 'main', name: 'quiet-hopper' },
+    { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: guard });
+  if (!response.ok) throw new Error(response.error.message);
+  const { meta } = response;
+  const state = path.join(meta.path, 'node_modules', '.pnpm-task-run-state-v1');
+  await fs.mkdir(state, { recursive: true });
+  await fs.writeFile(path.join(state, 'd'.repeat(64) + '.01a2-abc.published'), '');
+  expect(await canRecycleCloseoutCheckout(meta, { ...meta, generation: randomUUID() }, [])).toBe(false);
+  const note = path.join(state, 'notes');
+  await fs.writeFile(note, 'independent');
+  let quarantined = false;
+  const remove = () => removeWorktreeForSession(sessionId, {
+    preserveDirty: true, verifyDependencyOutputs: true, assertWriteAllowed: guard,
+    canRemove: async () => {
+      const live = getForRead(sessionId);
+      if (live?.quarantinePath) quarantined = true;
+      return canRecycleCloseoutCheckout(meta, live, []);
+    },
+  });
+  await remove();
+  expect(await fs.readFile(note, 'utf8')).toBe('independent');
+  await fs.unlink(note);
+  expect((await cleanupCloseoutWorktree(meta, [], remove)).status).toBe('removed');
+  expect(quarantined).toBe(true);
+  expect(getForRead(sessionId)).toBeNull();
+  expect(git(repo, 'branch', '--list', meta.branch)).toBe('');
+});

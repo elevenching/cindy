@@ -16957,6 +16957,8 @@
       "lifecycleDuplicatePending": "This activity is already being closed out and archived. No duplicate action is needed.",
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Unregistered resources were retained because ownership could not be verified.",
+      "outcomeChoice": "Continue delivery or abandon the specified results and close?",
+      "ignoredWorktreeFiles": "Worktree kept because ignored files could not be verified as disposable.",
       "closeoutReason": {
         "automation": "Closeout resumes automatically after the scheduled check. No action needed.",
         "recurring": "Move or stop the ongoing schedule before closing.",

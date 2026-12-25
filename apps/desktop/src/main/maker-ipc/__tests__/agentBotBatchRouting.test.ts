@@ -2256,3 +2256,13 @@ it('keeps review and implementation policies independent across batch repairs', 
   ]);
   await expect(route({ ...inspect, after_delivery: 'closeout_and_archive' })).rejects.toThrow();
 });
+
+it('records explicit scoped abandonment without accepting fabricated instructions or authorizing worktree deletion', () => {
+  const instruction = 'Abandon the prototype and finish.';
+  const review = { status: 'abandoned', instruction, outcome: 'prototype', summary: 'The user abandoned the prototype.' };
+  expect(readGoalCloseoutDecision(JSON.stringify(review), [], [instruction])).toEqual({ status: 'abandoned', outcome: 'prototype', summary: review.summary });
+  expect(() => readGoalCloseoutDecision(JSON.stringify(review), [], ['Finish.'])).toThrow();
+  expect(() => readGoalCloseoutDecision(JSON.stringify(review), [], ['Do not ' + instruction])).toThrow();
+  expect(() => readGoalCloseoutDecision(JSON.stringify({ ...review, summary: 'Done.' }), [], [instruction])).toThrow();
+  expect(() => readGoalCloseoutDecision(JSON.stringify({ ...review, discard: true }), [], [instruction])).toThrow();
+});

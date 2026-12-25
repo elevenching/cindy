@@ -16875,6 +16875,8 @@
       "lifecycleDuplicatePending": "此目標正在收尾並歸檔，無需重複操作。",
       "lifecycleReceiptFailed": "目標已歸檔，但回執尚未送達。可重試。",
       "closeoutUnregistered": "未錄之物，歸屬未明，故留之。",
+      "outcomeChoice": "續交，抑棄所指之果而結事？",
+      "ignoredWorktreeFiles": "所略之件未明可刪，故留 worktree。",
       "closeoutReason": {
         "automation": "定時查驗畢，自續收尾，無須干預。",
         "recurring": "請先遷移或停止常設計畫。",

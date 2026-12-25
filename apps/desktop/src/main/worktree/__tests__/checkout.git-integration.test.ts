@@ -486,3 +486,36 @@ it('compares ignored Electron archives on disk before and after moving the workt
     open.mockRestore();
   }
 });
+
+it('verifies task state and UI cache contents during both checkout and quarantine checks', async () => {
+  const { repo } = fixture();
+  const tree = path.join(root, 'tool-state-' + sequence);
+  git(repo, 'worktree', 'add', '--detach', tree, 'HEAD');
+  fs.writeFileSync(path.join(tree, '.gitignore'), 'node_modules/\n');
+  const write = (file: string, data: string) => {
+    fs.mkdirSync(path.dirname(path.join(tree, file)), { recursive: true });
+    fs.writeFileSync(path.join(tree, file), data);
+  };
+  const invocation = 'a'.repeat(64);
+  const run = '01a2-abc';
+  const name = 'node_modules/.pnpm-task-run-state-v1/' + invocation + '.' + run;
+  write(name + '.jsonl', JSON.stringify({ version: 1, invocation, run }));
+  write(name + '.published', '');
+  write(name + '.finished', '');
+  const cache = 'node_modules/.cache/cindy-ui-check/';
+  const source = 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron';
+  write(cache + 'fingerprint.json', JSON.stringify({ realExec: path.join(tree, source), plistSha256: invocation,
+    execSize: 5, execMtimeMs: 100, version: '1' }));
+  write(source, 'bytes');
+  fs.mkdirSync(path.dirname(path.join(repo, source)), { recursive: true });
+  fs.writeFileSync(path.join(repo, source), 'bytes');
+  const binary = cache + 'Electron.app/Contents/MacOS/Electron';
+  write(binary, 'bytes');
+  expect(await listNonReproducibleIgnoredFiles(repo, tree, tree)).toEqual([]);
+  write(name + '.published', 'notes');
+  write(name + '.jsonl', JSON.stringify({ version: 1, invocation, run, notes: true }));
+  write(binary, 'other');
+  const moved = tree + '-quarantine';
+  git(repo, 'worktree', 'move', tree, moved);
+  expect((await listNonReproducibleIgnoredFiles(repo, moved, tree)).sort()).toEqual([binary, name + '.jsonl', name + '.published']);
+});

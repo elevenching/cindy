@@ -16875,6 +16875,8 @@
       "lifecycleDuplicatePending": "This activity is already being closed out and archived. No duplicate action is needed.",
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "未登録のリソースは所有者を確認できなかったため保持しました。",
+      "outcomeChoice": "納品を続けますか？ 指定の成果物を破棄して終了しますか？",
+      "ignoredWorktreeFiles": "無視されたファイルを安全に削除できるか確認できないため、worktreeを保持しました。",
       "closeoutReason": {
         "automation": "予約された確認の後、自動で終了処理を再開します。操作は不要です。",
         "recurring": "継続中のスケジュールを移動または停止してください。",

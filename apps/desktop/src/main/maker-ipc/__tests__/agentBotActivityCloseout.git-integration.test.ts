@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -26,6 +26,13 @@ it('preserves a deliverable, local changes, and unintegrated commits, and verifi
     expect(await keepCloseoutWorktree(meta, [])).toBeUndefined();
     expect((await inspectCloseoutWorktree(meta, [join(path, 'report')])).status).toBe('deliverable_inside');
     expect(await keepCloseoutWorktree(meta, [join(path, 'report')])).toBe('files');
+    const alias = join(root, 'external');
+    await symlink(path, alias, 'junction');
+    expect(await keepCloseoutWorktree(meta, [alias])).toBe('files');
+    expect(await keepCloseoutWorktree(meta, [join(path, '..proof')])).toBe('files');
+    expect(await keepCloseoutWorktree(meta, [join(root, 'missing')])).toBe('unverified');
+    expect(await keepCloseoutWorktree(meta, [baseRepo])).toBeUndefined();
+    expect(await keepCloseoutWorktree({ ...meta, branch: 'cindy/replaced' }, [])).toBe('protected');
     await writeFile(join(path, 'changes'), 'owned user content');
     expect(await inspectCloseoutWorktree(meta, [])).toMatchObject({ status: 'dirty_files', keepReason: 'files', onlyUntracked: true });
     expect(await keepCloseoutWorktree(meta, [])).toBe('files');

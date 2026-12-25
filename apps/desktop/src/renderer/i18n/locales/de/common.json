@@ -16958,6 +16958,8 @@
       "lifecycleDuplicatePending": "This activity is already being closed out and archived. No duplicate action is needed.",
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Nicht registrierte Ressourcen wurden aufbewahrt, da ihre Zuordnung ungeklärt ist.",
+      "outcomeChoice": "Lieferung fortsetzen oder die genannten Ergebnisse verwerfen und abschließen?",
+      "ignoredWorktreeFiles": "Der Worktree bleibt erhalten, da das Löschen ignorierter Dateien nicht sicher ist.",
       "closeoutReason": {
         "automation": "Nach der geplanten Prüfung geht der Abschluss automatisch weiter.",
         "recurring": "Zeitplan vor dem Abschluss verschieben oder stoppen.",

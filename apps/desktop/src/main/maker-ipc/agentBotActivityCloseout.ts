@@ -2,7 +2,7 @@ import { projectExecutionRules } from './agent-bot-rules/goalRules.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { lstat, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Maker, Session } from '@cindy/maker-core';
 import type { AgentBotActivityItem, AgentBotActivityArchiveResult, AgentBotActivityCloseout, AgentBotCloseoutItem } from '../../shared/agentBotActivities.js';
 import { gitExec, GitExecError } from '../worktree/gitExec.js';
@@ -295,6 +295,14 @@ export async function removeMergedCloseoutBranch(meta: WorktreeMeta): Promise<bo
   }
 }
 
+export async function canRecycleCloseoutCheckout(meta: WorktreeMeta, latest: WorktreeMeta | null, files: readonly string[]) {
+  if (!latest || latest.sessionId !== meta.sessionId || latest.path !== meta.path || latest.branch !== meta.branch
+    || latest.generation !== meta.generation || latest.createdAt !== meta.createdAt || latest.baseRepo !== meta.baseRepo
+    || latest.sourceBranch !== meta.sourceBranch || latest.ownerStamp?.dataOwnerId !== meta.ownerStamp?.dataOwnerId) return false;
+  const checkout = { ...latest, path: latest.quarantinePath ?? latest.path };
+  return (await inspectCloseoutWorktree(checkout, files)).status === 'clean_merged';
+}
+
 export async function cleanupCloseoutWorktree(
   meta: WorktreeMeta,
   deliverables: readonly string[],
@@ -328,13 +336,19 @@ export async function inspectCloseoutWorktree(
     await options.onRemoved?.(meta);
     return { ...base, status: 'removed' };
   }
-  if (deliverables.some(path => {
-    const offset = relative(meta.path, path);
-    return !offset || (!offset.startsWith('..') && !isAbsolute(offset));
-  })) {
-    return { ...base, status: 'deliverable_inside', keepReason: 'files' };
-  }
+  const inside = (root: string, file: string) => {
+    const offset = relative(root, file);
+    return offset !== '..' && !offset.startsWith('..' + sep) && !isAbsolute(offset);
+  };
   try {
+    if (deliverables.length) {
+      const root = await realpath(meta.path);
+      for (const file of deliverables) {
+        if (inside(meta.path, file) || inside(root, await realpath(file))) {
+          return { ...base, status: 'deliverable_inside', keepReason: 'files' };
+        }
+      }
+    }
     const status = await gitExec(['status', '--porcelain=v1', '--untracked-files=all'], meta.path, readGit);
     const dirtyLines = status.stdout.split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean);
     if (dirtyLines.length > 0) {
@@ -351,6 +365,8 @@ export async function inspectCloseoutWorktree(
     return { ...base, status: 'unverified', keepReason: 'unverified' };
   }
   try {
+    const branch = await gitExec(['symbolic-ref', '--short', 'HEAD'], meta.path, readGit);
+    if (branch.stdout.trim() !== meta.branch) return { ...base, status: 'protected', keepReason: 'protected' };
     await gitExec(['merge-base', '--is-ancestor', 'HEAD', 'refs/heads/' + meta.sourceBranch], meta.path, readGit);
     return { ...base, status: 'clean_merged' };
   } catch (error) {

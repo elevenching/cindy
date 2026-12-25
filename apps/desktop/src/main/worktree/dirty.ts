@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { verifiedElectronCache, verifiedToolState } from './verifiedToolState.js';
 import { worktreePhysicalFs } from './WorktreeManagerPorts.js';
 import { gitExec, GitExecError, type GitExecOpts } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
@@ -223,10 +224,11 @@ async function hasEquivalentFileAtBase(
   relpath: string,
   physical: typeof fs,
   buffers: readonly [Buffer, Buffer],
+  baseName = relpath,
 ): Promise<boolean> {
   const baseRoot = path.resolve(baseRepo);
   const worktreeRoot = path.resolve(worktreePath);
-  const basePath = path.resolve(baseRoot, relpath);
+  const basePath = path.resolve(baseRoot, baseName);
   const worktreeFile = path.resolve(worktreeRoot, relpath);
   if (
     !basePath.startsWith(`${baseRoot}${path.sep}`)
@@ -259,11 +261,16 @@ async function hasEquivalentFileAtBase(
 async function verifiedDependencyOutput(base: string, directory: string, original: string, name: string,
   tracked: () => Promise<Set<string>>, physical: typeof fs): Promise<boolean> {
   const installed = /(?:^|\/)node_modules\/(.+)$/.exec(name)?.[1];
-  if (!installed) return false;
+  if (!installed && !name.endsWith('.tsbuildinfo')) return false;
   const file = path.join(directory, name);
   try {
     const stat = await physical.lstat(file);
+    if (name.startsWith('node_modules/.cache/cindy-ui-check/')) {
+      return await verifiedElectronCache(directory, original, name, physical);
+    }
     if (!stat.isFile()) return false;
+    if (await verifiedToolState(installed ?? name, file, stat.size, physical)) return true;
+    if (!installed) return false;
     if (installed.startsWith('.bin/') && stat.size < 32768) {
       const script = await physical.readFile(file, 'utf8');
       const upstream = path.join(base, name);
@@ -271,7 +278,6 @@ async function verifiedDependencyOutput(base: string, directory: string, origina
       return script.replaceAll(original, base) === await physical.readFile(upstream, 'utf8');
     }
     if (installed.startsWith('.')) {
-      if (/^\.pnpm-task-run-state-v1\/[a-f0-9]{64}\.[a-f0-9-]+\.finished$/.test(installed)) return stat.size === 0;
       if (stat.size > 4 * 1024 * 1024 || !/^(?:\.modules\.yaml|\.pnpm-workspace-state-v1\.json|\.pnpm-task-run-state-v1\/latest\.json|\.vite\/vitest\/[a-f0-9]+\/results\.json)$/.test(installed)) return false;
       const data = JSON.parse(await physical.readFile(file, 'utf8'));
       if (installed === '.modules.yaml') return data.packageManager?.startsWith('pnpm@') && typeof data.layoutVersion === 'number';
@@ -318,6 +324,9 @@ export async function listNonReproducibleIgnoredFiles(
     while (next < ignored.length && (mode === 'all' || !nonReproducible.length)) {
       const relpath = ignored[next++]!;
       if (await hasEquivalentFileAtBase(baseRepo, worktreePath, relpath, physical, buffers)) continue;
+      if (dependencyRoot && relpath.startsWith('node_modules/.cache/cindy-ui-check/Electron.app/')
+        && await hasEquivalentFileAtBase(worktreePath, worktreePath, relpath, physical, buffers,
+          relpath.replace('node_modules/.cache/cindy-ui-check/', 'node_modules/electron/dist/'))) continue;
       if (dependencyRoot && await verifiedDependencyOutput(baseRepo, worktreePath, dependencyRoot, relpath, tracked, physical)) continue;
       if (mode === 'all' || !nonReproducible.length) nonReproducible.push(relpath);
     }

@@ -16936,6 +16936,8 @@
       "lifecycleDuplicatePending": "This activity is already being closed out and archived. No duplicate action is needed.",
       "lifecycleReceiptFailed": "The activity was archived, but its receipt was not delivered. You can retry.",
       "closeoutUnregistered": "Sumber daya yang tidak terdaftar dipertahankan karena kepemilikannya belum terverifikasi.",
+      "outcomeChoice": "Lanjutkan pengiriman atau buang hasil yang disebutkan dan tutup?",
+      "ignoredWorktreeFiles": "Worktree dipertahankan karena berkas yang diabaikan belum dipastikan aman untuk dihapus.",
       "closeoutReason": {
         "automation": "Penutupan berlanjut otomatis setelah pemeriksaan terjadwal.",
         "recurring": "Pindahkan atau hentikan jadwal sebelum menutup.",

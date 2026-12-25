@@ -16875,6 +16875,8 @@
       "lifecycleDuplicatePending": "此目標正在收尾並歸檔，無需重複操作。",
       "lifecycleReceiptFailed": "目標已歸檔，但回執尚未送達。可重試。",
       "closeoutUnregistered": "未登記的資源因無法核實歸屬而保留。",
+      "outcomeChoice": "要繼續交付，還是放棄指定成果並收尾？",
+      "ignoredWorktreeFiles": "無法確認忽略檔案可安全刪除，已保留 worktree。",
       "closeoutReason": {
         "automation": "排程檢查結束後會自動繼續收尾，無需操作。",
         "recurring": "請先移轉或停止長期排程，再收尾。",
