@@ -17013,6 +17013,8 @@
       "openWorkbench": "Abrir a área de trabalho do Buildr",
       "openFailed": "Não foi possível abrir a área de trabalho",
       "dispatchFailed": "Não foi possível iniciar a tarefa",
+      "startupResumeDisabled": "Interrompida. A retoma automática está desativada. Abra a tarefa para continuar.",
+      "startupInterrupted": "Interrompida sem resultado registado. Abra a tarefa para continuar.",
       "checkpointInterrupted": "A revisão foi interrompida. Abre a tarefa original para verificar o resultado com o teu companheiro.",
       "checkpointRecipientChanged": "A conversa de destino mudou. Abra a tarefa original e peça ao seu parceiro para assumir a revisão.",
       "cancellation": {

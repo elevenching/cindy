@@ -16836,6 +16836,8 @@
       "openWorkbench": "Buka workbench Buildr",
       "openFailed": "Tidak dapat membuka workbench",
       "dispatchFailed": "Tidak dapat memulai tugas",
+      "startupResumeDisabled": "Terhenti. Lanjutkan otomatis dinonaktifkan. Buka tugas untuk melanjutkan.",
+      "startupInterrupted": "Terhenti tanpa hasil tercatat. Buka tugas untuk melanjutkan.",
       "checkpointInterrupted": "Peninjauan terganggu. Buka tugas asli untuk memverifikasi hasil bersama rekan Anda.",
       "checkpointRecipientChanged": "Obrolan tujuan berubah. Buka tugas asli dan minta rekan Anda mengambil alih peninjauan.",
       "cancellation": {

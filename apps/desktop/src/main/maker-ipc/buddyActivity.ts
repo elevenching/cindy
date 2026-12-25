@@ -171,6 +171,7 @@ interface ActivityContext {
   evidence?: string;
   finishedReportAt?: number;
   startupPaused?: boolean;
+  startupResumeDisabled?: true;
   assignmentInputId?: string;
   recoveredInputId?: string;
   workerWait?: WorkerWait;
@@ -277,7 +278,9 @@ function toView(
       : ctx.phase === 'completed' && !row.completionDeliveredAt ? 'reviewing' : ctx.publication?.failed ? 'failed' : ctx.phase,
     ...(cancellation && { cancellation }),
     ...(!cancellation && !waitingForDecision && ctx.workerWait && !ctx.continuation && { waitingForWorkers: true as const }),
-    progress: waitingForDecision ? null : ctx.checkpoint?.routeBlocked ? t('bots.activity.checkpointRecipientChanged')
+    progress: waitingForDecision ? null : ctx.startupPaused
+      ? ctx.startupResumeDisabled ? t('bots.activity.startupResumeDisabled') : t('bots.activity.startupInterrupted')
+      : ctx.checkpoint?.routeBlocked ? t('bots.activity.checkpointRecipientChanged')
       : ctx.checkpoint?.interrupted ? t('bots.activity.checkpointInterrupted') : row.resultSummary,
     sessionId: row.childSessionId,
     workbenchUrl: ctx.workbenchUrl ?? null,
@@ -2239,6 +2242,55 @@ export function createBuddyActivityService() {
     return true;
   }
 
+  async function startupAssignment(row: Row, ports: ReceiptPorts) {
+    const ctx = readContext(row);
+    const child = row.childSessionId;
+    if (!child || !row.parentSessionId || row.status !== 'running' || row.completionDeliveredAt
+      || !ctx.duplex || ctx.kind !== 'project' || !['working', 'verifying', 'retrying'].includes(ctx.phase)
+      || ctx.manualClosedAt || ctx.startupPaused || ctx.workerWait || ctx.cancellation || ctx.directHeld
+      || ctx.continuation || ctx.heldTerminal || ctx.checkpoint || ctx.missingReceipt || ctx.conclusion
+      || ports.pending(child) || !await canonicalMatches(ports, row, row.parentSessionId)) return;
+    const input = ctx.recoveredInputId ?? activeDuplexAssignments(ctx).at(-1);
+    if (!input || await ports.readDuplexTerminal?.(child, input)) return;
+    return input;
+  }
+
+  async function allowsStartupResume(child: string, ports: ReceiptPorts) {
+    const row = await childActivity(ports.db, child);
+    ports.assertCurrent();
+    if (!row || row.completionDeliveredAt) return true;
+    const ctx = readContext(row);
+    if (!ctx.duplex || ctx.kind !== 'project') return true;
+    const input = await startupAssignment(row, ports);
+    return !!input && await ports.readInputReceipt?.(child, input) === 'accepted';
+  }
+
+  async function reconcileStartupProjects(ports: ReceiptPorts, bootAt: number,
+    idle: (child: string) => Promise<boolean>, onError: () => void, autoResume: boolean) {
+    const rows = await ports.db.select().from(botDelegations).where(and(activityRows,
+      eq(botDelegations.status, 'running'), sql`${botDelegations.updatedAt} < ${bootAt}`));
+    ports.assertCurrent();
+    for (const candidate of rows) {
+      try {
+        const row = withExecution(candidate);
+        const child = row.childSessionId;
+        if (!child || !readContext(row).duplex) continue;
+        await reconcileExclusive(activityKey(row), async () => {
+          const input = await startupAssignment(row, ports);
+          if (!input || await ports.readInputReceipt?.(child, input) !== 'accepted' || !await idle(child)) return;
+          ports.assertCurrent();
+          await updateActivity(ports, candidate, {
+            status: 'waiting',
+            contextRefsJson: JSON.stringify({ ...readContext(row), startupPaused: true, startupResumeDisabled: autoResume ? undefined : true }),
+          });
+        });
+      } catch {
+        ports.assertCurrent();
+        onError();
+      }
+    }
+  }
+
   async function readStartupProject(sessionId: string, ports: ReceiptPorts) {
     const row = await childActivity(ports.db, sessionId);
     ports.assertCurrent();
@@ -2451,7 +2503,7 @@ export function createBuddyActivityService() {
   }
 
   return { run, takeCurrentReply, onTerminal, recoverDelivery, reconcileDeferredCheckpoints, blockCheckpointDispatch, releaseHeldTerminal, readInterruptedAssignment,
-    reportDirectReceipt, resolveDirectResult, appendDuplexGoals, notifyDuplexStartBlocked, listDuplexProjects, readStartupProject, decideStartupProject, resolveDuplexDecision, settleDuplexDecisionDispatch, recordWorkerOutcome, reconcileWorkerOutcome, cancelDuplexExecution };
+    reportDirectReceipt, resolveDirectResult, appendDuplexGoals, notifyDuplexStartBlocked, listDuplexProjects, allowsStartupResume, reconcileStartupProjects, readStartupProject, decideStartupProject, resolveDuplexDecision, settleDuplexDecisionDispatch, recordWorkerOutcome, reconcileWorkerOutcome, cancelDuplexExecution };
 }
 
 function canSubmitVerification(context: ActivityContext, report: Report): boolean {

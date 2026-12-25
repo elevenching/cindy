@@ -2414,3 +2414,19 @@ describe('installQuitHandler', () => {
     });
   });
 });
+
+it('protects active turns before ACP disposal even when plugins register first', async () => {
+  const { onQuit, runQuitDisposers } = await freshLifecycle();
+  const { registerPluginRuntimeQuit } = await import('../cindy-brain/pluginRuntimeQuit.js');
+  const markers = await import('../localDb/sessionActiveTurn.js');
+  const protectedAtClose = vi.fn();
+  registerPluginRuntimeQuit(onQuit, async () => { protectedAtClose(markers.isEndedWriteSuppressed()); });
+  onQuit('session-active-turn-freeze', markers.freezeSessionActiveTurnMarkers, 'sync');
+  try {
+    expect(markers.isEndedWriteSuppressed()).toBe(false);
+    await runQuitDisposers();
+    expect(protectedAtClose).toHaveBeenCalledExactlyOnceWith(true);
+  } finally {
+    markers._resetSessionActiveTurnStateForTests();
+  }
+});

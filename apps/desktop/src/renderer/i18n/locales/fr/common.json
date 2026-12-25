@@ -17013,6 +17013,8 @@
       "openWorkbench": "Ouvrir l’espace de travail Buildr",
       "openFailed": "Impossible d’ouvrir l’espace de travail",
       "dispatchFailed": "Impossible de démarrer la tâche",
+      "startupResumeDisabled": "Tâche interrompue. La reprise automatique est désactivée. Ouvrez la tâche pour continuer.",
+      "startupInterrupted": "Tâche interrompue sans résultat enregistré. Ouvrez-la pour continuer.",
       "checkpointInterrupted": "La vérification a été interrompue. Ouvre la tâche d’origine pour vérifier le résultat avec ton compagnon.",
       "checkpointRecipientChanged": "La conversation de destination a changé. Ouvrez la tâche d’origine et demandez à votre partenaire de reprendre la vérification.",
       "cancellation": {

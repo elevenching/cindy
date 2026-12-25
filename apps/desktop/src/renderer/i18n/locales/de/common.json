@@ -16858,6 +16858,8 @@
       "openWorkbench": "Buildr-Arbeitsbereich öffnen",
       "openFailed": "Arbeitsbereich konnte nicht geöffnet werden",
       "dispatchFailed": "Aufgabe konnte nicht gestartet werden",
+      "startupResumeDisabled": "Unterbrochen. Die automatische Fortsetzung ist deaktiviert. Öffne die Aufgabe, um fortzufahren.",
+      "startupInterrupted": "Unterbrochen. Es liegt kein Ergebnis vor. Öffne die Aufgabe, um fortzufahren.",
       "checkpointInterrupted": "Die Prüfung wurde unterbrochen. Öffne die ursprüngliche Aufgabe und prüfe das Ergebnis mit deinem Begleiter.",
       "checkpointRecipientChanged": "Der bisherige Chat hat sich geändert. Öffne die ursprüngliche Aufgabe und bitte deinen Begleiter, die Prüfung zu übernehmen.",
       "cancellation": {

@@ -16775,6 +16775,8 @@
       "openWorkbench": "打开 Buildr 工作台",
       "openFailed": "无法打开工作台",
       "dispatchFailed": "未能启动任务",
+      "startupResumeDisabled": "任务已中断，自动继续已关闭。请打开原任务继续。",
+      "startupInterrupted": "任务已中断，未收到执行结果。请打开原任务确认后继续。",
       "checkpointInterrupted": "核对已中断。请打开原任务，让伙伴接手核对。",
       "checkpointRecipientChanged": "原接收对话已变更。请打开原任务，让伙伴接手核对。",
       "cancellation": {

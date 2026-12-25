@@ -3468,6 +3468,7 @@ let startupAutoResumeState: {
   decided: boolean;
 } | null = null;
 let startupAutoResumeReadyScope: string | null = null;
+let allowsProjectStartupResume: ((id: string) => Promise<boolean>) | undefined;
 let agentBotStartupRecoveryRunner: (() => Promise<void>) | null = null;
 let agentBotStartupRecoveryState: { scope: string; promise: Promise<void> } | null = null;
 
@@ -3623,6 +3624,7 @@ async function isStartupInterruptedSessionEligible(
   if (parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
   if (isSessionSharedTaskActive(sessionId)) return false;
   if (await goalOwnsUsageLimitProbe?.(sessionId).catch(() => false)) return false;
+  if (allowsProjectStartupResume && !await allowsProjectStartupResume(sessionId)) return false;
   if (row.source === 'bot') {
     const companion = await readCompanionFailoverSnapshot(sessionId);
     if (!isStartupResumableBotSession(companion)) return false;
@@ -25153,6 +25155,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
 
+  allowsProjectStartupResume = async child => {
+    const owner = buddyActivityOwner();
+    if (await sessionTurnLeaseTracker.isTurnActive(child)) return false;
+    owner.assertCurrent();
+    return buddyActivities.allowsStartupResume(child, buddyReceiptPorts(owner));
+  };
+
   agentBotStartupRecoveryRunner = async () => {
     if (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1') return;
     const owner = buddyActivityOwner();
@@ -25233,6 +25242,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (laneStartedAt) await ackSessionTurnEndedIfUnchanged(group.laneId, laneStartedAt);
       }
     }
+
+    const runner = activeStartupAutoResumeRunner;
+    await runner?.whenDispatchesSettled();
+    owner.assertCurrent();
+    await buddyActivities.reconcileStartupProjects(buddyReceiptPorts(owner), bootAt, async child => {
+      if (awaitingAnswer.has(child) || runner?.isCovering(child)) return false;
+      await inputCoordinator.ensureQueueRestored(child);
+      const row = await getSessionRowSnapshot(child);
+      if (!row || row.status !== 'active' || row.remoteHostId || row.agentDeviceId || row.hiddenAt
+        || !row.activeTurnStartedAt || row.activeTurnStartedAt >= bootAt || (row.lastTurnEndedAt ?? 0) >= bootAt
+        || row.activeTurnStartedAt <= (row.clearedAt ?? 0) || (row.userSendAt ?? 0) >= bootAt
+        || await sessionTurnLeaseTracker.isTurnActive(child)) return false;
+      const live = maker.getSession(child);
+      if (live && await buddySessionHasBackgroundWork(live)) return false;
+      owner.assertCurrent();
+      return runner === activeStartupAutoResumeRunner && !isAppSessionBoundaryPending()
+        && !closeoutSessionBusy(child) && !inputCoordinator.getAcceptedInputProvenance(child)
+        && inputCoordinator.getLastUserActionAt(child) === null
+        && !hasSavedOrActiveNetworkRecoveryWait(child) && !hasSavedOrActiveUsageLimitWait(child);
+    }, () => log.warn('Agent Bot interrupted project reconciliation deferred'), autoResume);
   };
 
   const receiveAgentBotOwnerInput = async (

@@ -532,6 +532,7 @@ import {
 } from '../../shared/ghost.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { onQuit } from '../lifecycle.js';
+import { registerPluginRuntimeQuit } from './pluginRuntimeQuit.js';
 import { getRemoteOauthContext } from '../plugin-oauth/context.js';
 import { withGhostSkillProjectionReconcile } from '../authBoundaryQuarantine.js';
 import {
@@ -10567,13 +10568,13 @@ export function registerGhostIpc(
       log,
     });
   });
-  app.on('before-quit', () => {
+  registerPluginRuntimeQuit(onQuit, () => {
     ghostIdleReaperSingleton?.dispose();
     hostToolPollGuardSingleton?.clear();
     runtimeSingleton?.destroyAll();
     nodeRuntimeBrokerSingleton?.destroyAll();
     changeChecksSingleton?.dispose();
-    void getGhostBrowserExtensionSlot().dispose();
+    return getGhostBrowserExtensionSlot().dispose();
   });
   const suspendPluginApps = () => { void revokePluginAppServers().catch(() => log.warn('plugin page revocation on suspend failed')); };
   const stopSuspendPluginApps = onPowerMonitorEvent('suspend', suspendPluginApps);

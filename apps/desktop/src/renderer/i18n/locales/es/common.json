@@ -17013,6 +17013,8 @@
       "openWorkbench": "Abrir el espacio de trabajo de Buildr",
       "openFailed": "No se pudo abrir el espacio de trabajo",
       "dispatchFailed": "No se pudo iniciar la tarea",
+      "startupResumeDisabled": "Interrumpida. La reanudación automática está desactivada. Abre la tarea para continuar.",
+      "startupInterrupted": "Interrumpida sin resultado registrado. Abre la tarea para continuar.",
       "checkpointInterrupted": "La revisión se interrumpió. Abre la tarea original para verificar el resultado con tu amigo.",
       "checkpointRecipientChanged": "El chat de destino cambió. Abre la tarea original y pide a tu amigo que se encargue de la revisión.",
       "cancellation": {

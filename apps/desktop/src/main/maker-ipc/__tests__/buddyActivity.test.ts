@@ -5363,3 +5363,34 @@ it('accepts only a newer scoped request on an open goal after historical closeou
   expect(await f.service.listDuplexProjects('lead', ports, { rootId: 'A' }))
     .toMatchObject([{ inputIds: ['B'], manualClosedAt: undefined }]);
 });
+
+it.each([true, false])('reconciles a stranded project once and protects active, stopped and terminal executions (auto %s)', async auto => {
+  const f = fixture();
+  const dispatch = async (title: string) => mustRead(await f.service.run({
+    sessionId: 'lead', requestId: 'source-' + title, parallelReplyToClientId: 'root',
+    duplex: { rootId: 'root', inputIds: ['root'] },
+  }, { action: 'dispatch', kind: 'project', key: title, title, message: title }, f.ports));
+  const orphan = await dispatch('orphan');
+  const live = await dispatch('live');
+  const done = await dispatch('done');
+  const stopped = await dispatch('stopped');
+  const service = createBuddyActivityService();
+  const ports = { ...f.ports,
+    readInputReceipt: async (child: string) => child === stopped.sessionId ? 'removed' as const : 'accepted' as const,
+    readDuplexTerminal: async (child: string) => child === done.sessionId ? 'completed' as const : undefined,
+  };
+  expect(await service.allowsStartupResume(orphan.sessionId, ports)).toBe(true);
+  expect(await service.allowsStartupResume(stopped.sessionId, ports)).toBe(false);
+  expect(await service.allowsStartupResume(done.sessionId, ports)).toBe(false);
+  const error = vi.fn();
+  const reconcile = () => service.reconcileStartupProjects(ports, Date.now() + 1000, async child => child !== live.sessionId, error, auto);
+  await reconcile();
+  const read = async (sessionId: string) => mustRead(await service.run({ sessionId }, { action: 'read' }, ports));
+  const paused = await read(orphan.sessionId);
+  expect(paused).toMatchObject({ phase: 'waiting', progress: auto ? 'bots.activity.startupInterrupted' : 'bots.activity.startupResumeDisabled' });
+  expect(await service.allowsStartupResume(orphan.sessionId, ports)).toBe(false);
+  await reconcile();
+  expect(await read(orphan.sessionId)).toEqual(paused);
+  for (const project of [live, done, stopped]) expect((await read(project.sessionId)).phase).toBe('working');
+  expect(error).not.toHaveBeenCalled();
+});

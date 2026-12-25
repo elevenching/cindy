@@ -2200,7 +2200,11 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
       },
       schedulerQueueBridgeHolder: {}, orcaInterAgentDispatcherHolder: {}, resumeInterruptedScheduleRun: async () => null,
     };
-    const entry = loadStartupInterruptedEntry(bindings);
+    const blocked = loadStartupInterruptedEntry({ ...bindings, allowsProjectStartupResume: async () => false });
+    expect(await blocked[connectivity](sessionId)).toBe(false);
+    expect(dispatched).not.toHaveBeenCalled();
+    expect(saved.size).toBe(0);
+    const entry = loadStartupInterruptedEntry({ ...bindings, allowsProjectStartupResume: async () => true });
     expect(await entry[connectivity](sessionId)).toBe(pause === 'restore');
     if (connectivity === 'online' && pause === 'restore') {
       expect(noteDispatchStarting).toHaveBeenCalledExactlyOnceWith(sessionId, row.activeTurnStartedAt);

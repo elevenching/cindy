@@ -16775,6 +16775,8 @@
       "openWorkbench": "Buildr ワークベンチを開く",
       "openFailed": "ワークベンチを開けませんでした",
       "dispatchFailed": "タスクを開始できませんでした",
+      "startupResumeDisabled": "自動再開がオフのため中断しました。タスクを開いて続行してください。",
+      "startupInterrupted": "結果が記録されず中断しました。タスクを開いて続行してください。",
       "checkpointInterrupted": "確認が中断されました。元のタスクを開いて、仲間と結果を確認してください。",
       "checkpointRecipientChanged": "確認先のチャットが変更されました。元のタスクを開き、仲間に確認の引き継ぎを依頼してください。",
       "cancellation": {

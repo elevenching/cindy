@@ -29943,3 +29943,16 @@ it('needs attention for a restore-paused Worker whose saved queue already contai
   expect(h.coordinator.canResumeStartupInterruptedWorker(sid)).toBe(false);
   expect(h.coordinator.hasPendingInterruptionContinuation(sid, true)).toBe(false);
 });
+
+it('sends one real continuation through the restored startup queue and rejects a duplicate', async () => {
+  const h = createHarness();
+  const sid = 'restart-acp';
+  await h.coordinator.ensureQueueRestored(sid);
+  const resume = (id: string) => h.coordinator.enqueueStartupInterruptedContinuation(sid,
+    makeItem(id, CONTINUE_AFTER_APP_EXIT_PROMPT, { originalSyntheticTrigger: 'continue' }));
+  expect(resume('first')).toBe(true);
+  await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+  expect(resume('duplicate')).toBe(false);
+  await flush();
+  expect(h.sendToAgent).toHaveBeenCalledOnce();
+});

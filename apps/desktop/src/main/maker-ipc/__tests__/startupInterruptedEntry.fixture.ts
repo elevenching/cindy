@@ -44,6 +44,7 @@ export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): 
   const ports = {
     getDeviceLinkInvokeContext, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText,
     refreshDeviceLinkTaskActivity: () => {},
+    allowsProjectStartupResume: undefined,
     startAgentBotStartupRecovery: async () => {},
     ...bindings,
   };
