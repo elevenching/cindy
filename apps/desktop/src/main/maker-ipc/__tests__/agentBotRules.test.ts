@@ -76,6 +76,15 @@ describe('agent-bot-rules unified single-protocol contracts and budgets', () => 
     }
   });
 
+  it('checks delivered goals beyond narrow task titles before proposing a new goal in single and batch dispatch', () => {
+    for (const hasBatch of [false, true]) {
+      const rules = assembleEventRules({ stage: 'dispatch', sources: ['user'], hasBatch, hasRepair: false }).join(' ');
+      expect(rules).toContain('check continuableActivities by underlying requirement');
+      expect(rules).toContain('use goal_id and update narrow titles via manage_goal');
+      expect(rules).toContain('never merely cite it in context_goal_ids');
+    }
+  });
+
   it('keeps a dispatch acknowledgement brief without shortening the execution request', () => {
     const [rule] = assembleEventRules({ sources: ['user'], hasBatch: false, hasRepair: false });
     expect(rule).toContain('For dispatch alone use one short line');

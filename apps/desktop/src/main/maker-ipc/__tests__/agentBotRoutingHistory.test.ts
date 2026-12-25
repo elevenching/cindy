@@ -840,7 +840,7 @@ it('isolates closing activities and status inquiries into new read-only question
       input: { clientId: 'inq-1', text: '查一下，这个收尾到底在收什么？', replyToClientId: 'msg-1' },
     });
     expect(rules[0]).toContain('control_goal');
-    expect(rules[0]).toContain('Diagnosing why another task failed is a new investigation');
+    expect(rules[0]).toContain('Archived goals are context only unless explicitly restored');
     const payload = JSON.parse(sends[0]!.split('\n').at(-1)!) as {
       closingActivities?: typeof closingActivities;
       explicitReplyActivity?: string;
@@ -1165,7 +1165,7 @@ it('rebuilds stale discriminator checkpoints with outcome-based grouping instruc
     });
     expect(calls).toHaveLength(1);
     expect(calls[0]!.resume).toBeUndefined();
-    expect(calls[0]!.instructions).toContain('identify the result the user would accept');
+    expect(calls[0]!.instructions).toContain('Separate outputs alone never split it');
     expect(calls[0]!.instructions).toContain('multi-target messages');
     expect(routed).toMatchObject({
       targets: [

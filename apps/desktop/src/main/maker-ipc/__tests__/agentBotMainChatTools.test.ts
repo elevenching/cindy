@@ -133,6 +133,22 @@ describe('createAgentBotTurnProposalBuffer', () => {
     expect(buffer.hasProposals()).toBe(false);
   });
 
+  it('keeps a delivered investigation as the goal for a separate repair task and uses archived work only as context', async () => {
+    const buffer = makeBuffer({
+      inputText: '修复同一需求的订单卡片最高价跳变',
+      activities: [{ id: 'goal-a', kind: 'question', goal: '核查暗拍最高报价', status: 'settled', pendingInputs: [] }],
+      appendableGoalIds: new Set(['goal-a']),
+    });
+    expect(await buffer.invoke('dispatch_task', { goal_id: 'goal-old', project_path: '/repo/app' }))
+      .toMatchObject({ ok: false });
+    expect(await buffer.invoke('dispatch_task', {
+      goal_id: 'goal-a', project_path: '/repo/app', context_goal_ids: ['goal-old'],
+    })).toMatchObject({ ok: true });
+    expect(buffer.compile('我会修复。')).toMatchObject({
+      targets: [{ activityId: 'goal-a', directSession: { projectPath: '/repo/app' } }],
+    });
+  });
+
   it('enforces project allowlist, task ownership, pause protection, retain confirmation and idempotency', async () => {
     const buffer = makeBuffer();
     expect(await buffer.invoke('dispatch_task', { new_goal: { kind: 'project', title: 'Bad' }, project_path: '/unknown' }))
@@ -405,7 +421,10 @@ describe('routeAgentBotInput with useMainChatTools', () => {
     expect(directToolInstructions).toContain('cindy-actions');
     expect(directToolInstructions).toContain('read_reference');
     expect(directToolInstructions).toContain('open a new execution session under that goal');
-    expect(directToolInstructions).toContain('Create a new goal only for a new deliverable, a failure diagnosis, or when no matching goal exists.');
+    expect(directToolInstructions).toContain('Choose goal before task');
+    expect(directToolInstructions).toContain('even delivered) for the same requirement and delivery cycle');
+    expect(directToolInstructions).toContain('Project, field or object alone never proves a match');
+    expect(directToolInstructions).toContain('distinct need, cross-requirement release, explicit goal split or no match');
     expect(directToolInstructions).toContain('omitting task_id');
     expect(directToolInstructions).toContain('mode:"now"');
     expect(directToolInstructions).not.toContain('conditional closeout');
