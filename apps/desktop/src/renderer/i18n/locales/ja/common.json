@@ -16848,6 +16848,7 @@
       "closeout": "活動を締めくくる",
       "closeoutRetry": "締めくくりを再試行",
       "closing": "締めくくり中…",
+      "waitingForCloseoutTask": "タスクの終了処理を待っています",
       "closeoutPending": "残りの項目を確認して再開できます。",
       "coordinationFallback": "調整は終わりましたが、まとめを作成できませんでした。確認済みの結果はアクティビティでご覧ください。",
       "closeoutFailed": "活動を締めくくれませんでした",

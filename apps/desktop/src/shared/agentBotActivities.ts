@@ -90,6 +90,7 @@ export interface AgentBotActivityItem {
   failureReason?: string;
   closeout?: AgentBotActivityCloseout;
   closeoutInProgress?: boolean;
+  closeoutWaitingForTask?: boolean;
   lifecycle?: Pick<AgentBotActivityLifecycle, 'phase' | 'goal' | 'requestId' | 'error' | 'blockers'>;
   inputRevision?: string;
   sourceClientId?: string;

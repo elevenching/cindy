@@ -17086,6 +17086,7 @@
       "closeout": "Concluir atividade",
       "closeoutRetry": "Tentar concluir novamente",
       "closing": "Finalizando atividade…",
+      "waitingForCloseoutTask": "Aguardando o encerramento da tarefa",
       "closeoutPending": "Confira os itens pendentes e continue.",
       "coordinationFallback": "A coordenação terminou, mas nenhum resumo foi gerado. Abra as atividades para ver os resultados verificados.",
       "closeoutFailed": "Não foi possível finalizar a atividade",

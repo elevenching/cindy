@@ -16930,6 +16930,7 @@
       "closeout": "Finish activity",
       "closeoutRetry": "Retry finishing activity",
       "closing": "Finishing activity…",
+      "waitingForCloseoutTask": "Waiting for the session to finish closing out",
       "closeoutPending": "Finish activity to check the remaining items.",
       "coordinationFallback": "Coordination finished, but no summary was produced. Open the activities to review the verified results.",
       "closeoutFailed": "Could not finish the activity",

@@ -1,4 +1,4 @@
-import type { AgentBotActivityCloseout } from '../../shared/agentBotActivities.js';
+import type { AgentBotActivityCloseout, AgentBotActivityItem } from '../../shared/agentBotActivities.js';
 import { agentBotDecisionObject } from './agentBotDecision.js';
 
 export interface TaskSignoff {
@@ -23,6 +23,17 @@ export type ManualReceipt = AgentBotActivityCloseout & { manualStage?: ManualSta
 
 export function manualStageOf(receipt?: ManualReceipt) {
   return receipt?.manualStage;
+}
+
+export function waitingForCloseoutTask(item: AgentBotActivityItem, active: (id: string) => boolean) {
+  const receipt = item.closeout;
+  const waiting = manualStageOf(receipt)?.waiting;
+  if (!waiting || receipt?.phase !== 'pending' || receipt.failure || item.archivedAt !== undefined
+    || item.lifecycle?.phase === 'failed' || item.followUp?.state === 'paused' || item.goalLoop?.state === 'waiting_user'
+    || item.inputRevision !== undefined && item.inputRevision !== receipt.inputRevision) return false;
+  return item.projects.some(task => task.id === waiting.id && task.revision > waiting.revision
+    && !task.superseded && !task.cancellation && task.sessionId !== null
+    && !['waiting', 'failed', 'completed'].includes(task.phase) && active(task.sessionId));
 }
 
 export function outstandingSignoff(tasks: { id: string; revision: number; delivery?: string }[], stage: ManualStage) {

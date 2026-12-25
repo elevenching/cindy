@@ -17086,6 +17086,7 @@
       "closeout": "Finalizar actividad",
       "closeoutRetry": "Reintentar la finalización",
       "closing": "Finalizando actividad…",
+      "waitingForCloseoutTask": "Esperando a que se cierre la tarea",
       "closeoutPending": "Puedes revisar los puntos pendientes y continuar.",
       "coordinationFallback": "La coordinación terminó, pero no se generó un resumen. Abre las actividades para ver los resultados verificados.",
       "closeoutFailed": "No se pudo finalizar la actividad",

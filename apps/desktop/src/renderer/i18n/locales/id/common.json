@@ -16909,6 +16909,7 @@
       "closeout": "Selesaikan aktivitas",
       "closeoutRetry": "Coba selesaikan aktivitas lagi",
       "closing": "Menyelesaikan aktivitas…",
+      "waitingForCloseoutTask": "Menunggu penutupan tugas",
       "closeoutPending": "Periksa hal yang tersisa lalu lanjutkan.",
       "coordinationFallback": "Koordinasi selesai, tetapi ringkasan tidak dapat dibuat. Buka aktivitas untuk meninjau hasil yang sudah diverifikasi.",
       "closeoutFailed": "Aktivitas tidak dapat diselesaikan",

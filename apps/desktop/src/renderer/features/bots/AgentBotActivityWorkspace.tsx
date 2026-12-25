@@ -23,12 +23,12 @@ interface ActivityScope { botId: string; sessionId: string }
 export function useAgentBotActivityActions(sessionId: string, reload: () => void) {
   const { t } = useTranslation();
   const applying = useRef(false);
-  const [pending, setPending] = useState<string>();
+  const [pending, setPending] = useState<{ rootId: string; closing: boolean }>();
   const change = async (item: AgentBotActivityItem, action: AgentBotActivityArchiveRequest['action']) => {
-    if (applying.current) return;
+    if (applying.current || (action === 'closeout' && item.closeoutInProgress)) return;
     const owner = getDataOwnerGeneration();
     applying.current = true;
-    setPending(item.rootId);
+    setPending({ rootId: item.rootId, closing: action === 'closeout' });
     try {
       const request = { sessionId, rootId: item.rootId };
       const result = await window.electronAPI.maker.changeAgentBotActivityArchive(action === 'restore'
@@ -50,7 +50,7 @@ export function useAgentBotActivityActions(sessionId: string, reload: () => void
       setPending(undefined);
     }
   };
-  return { pending, change };
+  return { pending: pending?.rootId, closing: pending?.closing, change };
 }
 
 export function AgentBotCloseoutProgress({ item, working }: { item: AgentBotActivityItem; working?: boolean }) {
@@ -64,16 +64,18 @@ export function AgentBotCloseoutProgress({ item, working }: { item: AgentBotActi
   const legacyProtected = receipt?.items.some(entry => entry.state === 'retained' && entry.reason === 'protected') ?? false;
   if (item.goalLoop?.state === 'waiting_system' || item.archivedAt !== undefined || (!inProgress && !lifecyclePending && !lifecycleFailed
     && (!receipt || receipt.phase === 'completed' && !legacyProtected))) return null;
-  const issues = receipt?.items.filter(entry => entry.state === 'pending'
+  const issues = inProgress ? [] : receipt?.items.filter(entry => entry.state === 'pending'
     || (entry.state === 'retained' && entry.reason === 'protected')) ?? [];
   const blockers = lifecycleFailed ? lifecycle?.blockers ?? [] : [];
   const status = lifecycleFailed ? 'lifecycleArchiveFailed'
     : lifecyclePending ? 'lifecyclePending'
+    : inProgress && item.closeoutWaitingForTask ? 'waitingForCloseoutTask'
     : inProgress ? 'closing' : receipt?.failure ? `closeoutFailure.${receipt.failure}`
     : receipt?.phase === 'working' ? 'closeoutFailure.interrupted'
     : receipt?.phase === 'ready' ? 'closeoutFailure.publication' : 'closeoutPending';
   return <div role="status" className="px-2 py-1 text-12 text-[var(--text-secondary)]">
-    {t(`bots.activity.${status}`)}
+    {status === 'closeoutPending' && !issues.length && receipt?.summary?.trim()
+      ? receipt.summary : t(`bots.activity.${status}`)}
     {blockers.length > 0 ? <ul className="mt-1">
       {blockers.map((entry, index) => <li className="break-words" key={(entry.sessionId ?? '') + index}>
         {entry.title ?? entry.sessionId} · {t(`bots.activity.closeoutReason.${entry.code}`)}

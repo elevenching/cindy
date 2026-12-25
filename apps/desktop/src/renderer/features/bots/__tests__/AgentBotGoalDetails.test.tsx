@@ -473,7 +473,7 @@ describe('AgentBotGoalDetails', () => {
     );
     const callout = screen.getByTestId('agent-bot-goal-status-callout');
     expect(callout.getAttribute('data-goal-status-kind')).toBe(kind);
-    expect(within(callout).getByText(`bots.activity.statusHints.${hint}`)).toBeTruthy();
+    expect(within(callout).getByText(closing ? 'bots.activity.closing' : `bots.activity.statusHints.${hint}`)).toBeTruthy();
     const button = within(callout).getByRole('button', { name: 'bots.activity.actions.openCurrentTask' });
     expect((button as HTMLButtonElement).disabled).toBe(closing);
     fireEvent.click(button);

@@ -16848,6 +16848,7 @@
       "closeout": "활동 마무리",
       "closeoutRetry": "마무리 다시 시도",
       "closing": "활동 마무리 중…",
+      "waitingForCloseoutTask": "작업 마무리 대기 중",
       "closeoutPending": "남은 항목을 확인하고 계속할 수 있습니다.",
       "coordinationFallback": "조정은 끝났지만 요약을 만들지 못했습니다. 활동에서 확인된 결과를 볼 수 있습니다.",
       "closeoutFailed": "활동을 마무리할 수 없습니다",

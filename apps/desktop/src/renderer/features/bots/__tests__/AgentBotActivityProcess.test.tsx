@@ -389,6 +389,30 @@ describe('AgentBotActivityProcess', () => {
     await waitFor(() => expect(h.changeArchive).toHaveBeenCalledTimes(2));
   });
 
+  it('locks retry during processing and task handoff, then restores it with a specific failure', () => {
+    const closeout = { id: 'request', updatedAt: 20, inputRevision: '1:1', phase: 'pending' as const, items: [] };
+    h.rows = [{ rootId: 'root-1', title: 'Closing', sessionId: 'lane', updatedAt: 20,
+      state: 'running', projects: [], canSupplement: true, closeout, closeoutInProgress: true }];
+    const view = render(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    const header = within(screen.getByTestId('agent-bot-activity-header'));
+    expect(header.getAllByText('bots.activity.closing').length).toBeGreaterThan(0);
+    h.rows = [{ ...h.rows[0]!, closeoutWaitingForTask: true }];
+    view.rerender(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    expect(header.getAllByText('bots.activity.waitingForCloseoutTask').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'bots.activity.closeoutRetry' })).toBeNull();
+    const button = header.getByRole('button', { name: 'bots.activity.closeout' });
+    expect(button.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(button);
+    expect(h.changeArchive).not.toHaveBeenCalled();
+    h.rows = [{ ...h.rows[0]!, closeoutInProgress: false, closeoutWaitingForTask: false, closeout: { ...closeout, failure: 'changed' } }];
+    view.rerender(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    expect(header.getByText('bots.activity.closeoutFailure.changed')).toBeTruthy();
+    h.rows = [{ ...h.rows[0]!, closeout: { ...closeout, summary: 'Confirm the retained file' } }];
+    view.rerender(<AgentBotActivityProcess state={tabState} ctx={tabCtx} />);
+    expect(header.getByText('Confirm the retained file')).toBeTruthy();
+    expect(header.getByRole('button', { name: 'bots.activity.closeoutRetry' }).hasAttribute('disabled')).toBe(false);
+  });
+
   it('keeps a completed closeout open with a fresh closeout action and separate archive', () => {
     h.rows = [{ rootId: 'root-1', title: 'Completed task', sessionId: 'lane', updatedAt: 20,
       state: 'completed', projects: [], canSupplement: true,

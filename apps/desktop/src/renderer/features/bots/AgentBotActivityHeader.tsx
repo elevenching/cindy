@@ -42,7 +42,7 @@ export function AgentBotActivityHeader({ activity, heading, pending, onAction, t
   const { t, i18n } = useTranslation();
   const archived = activity.archivedAt !== undefined;
   const kind = resolveGoalStatusKind(activity);
-  const statusLabel = t(goalStatusLabelKey(kind));
+  const statusLabel = t(goalStatusLabelKey(kind, activity));
   const visualStatus = kind === 'blocked' ? 'error'
     : kind === 'waiting_system' || kind === 'pending_delivery' || kind === 'retrying' ? 'running'
       : agentBotActivityVisualStatus[activity.state];

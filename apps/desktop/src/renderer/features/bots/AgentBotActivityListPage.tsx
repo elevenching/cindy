@@ -147,7 +147,7 @@ function GoalRow({
           goalBadgeClassName(goalStatusTone(kind)),
         )}
       >
-        {t(goalStatusLabelKey(kind))}
+        {t(goalStatusLabelKey(kind, item))}
       </span>
 
       <div className="order-4 justify-self-start [@container(min-width:720px)]:order-none">

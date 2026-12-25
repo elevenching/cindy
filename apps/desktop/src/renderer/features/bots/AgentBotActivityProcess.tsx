@@ -55,14 +55,16 @@ export function AgentBotActivityProcess({ state, ctx, active = true, shellVisibl
     state.botId, state.rootSessionId, state.rootClientId, visible, true,
   );
   const [conversationOpen, setConversationOpen] = useState(false);
-  const activity = rows?.[0];
+  const activityActions = useAgentBotActivityActions(state.rootSessionId, retry);
+  const current = rows?.[0];
+  const activity = current && activityActions.closing && activityActions.pending === current.rootId && current.archivedAt === undefined
+    ? { ...current, closeoutInProgress: true } : current;
   const mainConversation = useSessionLinkTarget(buildSessionDeepLink(state.rootSessionId, { deviceId: 'local' }));
   const result = activity?.transcript?.latestResult;
   const originalMessage = useSessionLinkTarget(activity?.sourceClientId
     ? buildSessionMessageDeepLink(state.rootSessionId, activity.sourceClientId, { deviceId: 'local' }) : '');
   const resultMessage = useSessionLinkTarget(result
     ? buildSessionMessageDeepLink(result.sessionId ?? state.rootSessionId, result.clientId, { deviceId: 'local' }) : '');
-  const activityActions = useAgentBotActivityActions(state.rootSessionId, retry);
   const title = formatTopicTabTitle(activity?.title);
   const profile = useMemo(() => profiles.find(candidate => candidate.id === state.botId), [profiles, state.botId]);
   const companionName = profile?.name || activity?.transcript?.companionName || '';

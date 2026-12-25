@@ -151,7 +151,7 @@ import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type AgentBotConti
 import { broadcastBotLinkedProjectsChanged } from './botLinkedProjectStore.js';
 import { onBotRemoteResourceChanged, scheduleBotRemoteResourceChangedForFollowedSession, scheduleBotRemoteResourceChangedForSession } from './botRemoteResourceInvalidation.js';
 import { onBotReadStateChanged } from './botReadStateStore.js';
-import { manualStageOf, outstandingSignoff, type ManualStage, type ManualReceipt } from './agentBotManualCloseout.js';
+import { manualStageOf, outstandingSignoff, waitingForCloseoutTask, type ManualStage, type ManualReceipt } from './agentBotManualCloseout.js';
 import { buddyDispatchId, createBuddyActivityService, hasPendingAgentBotResult, isAgentBotExecutionAssignment, isAgentBotExecutionScope, isCurrentAgentBotContinuationReview, isAgentBotScopedTask, isCancelledActivityInput, type ActivityStopTarget, type ActivityStopState, type DuplexCloseoutCheckpoint, isQueuedAgentBotSupplement, buddyActivityReturnRoute, publishBuddyFollowUpReceipt, listBuddyActivities, noteBuddyActivityInteraction, projectDisplayNameFromPath, readPersistedActivityTerminal, resolveBuddyProjectDispatchPlan, resolveBuddyProjectWorktreeBase, updateBuddyActivityObjective } from './buddyActivity.js';
 import {
   archiveDeliveredBuddySessionDetail,
@@ -18974,6 +18974,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   const closeoutKey = (botId: string, sessionId: string, rootId: string) => JSON.stringify([botId, sessionId, rootId]);
   const runningCloseouts = new Set<string>();
+  const settlingCloseoutReceipts = new Set<string>();
   const failedCloseoutRuntimeExits = new WeakSet<Session>();
   type ActivityTurnSelection = {
     inputId: string;
@@ -21333,6 +21334,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     clearAgentBotCacheDiagnostics();
     activitySelections.clear();
     runningCloseouts.clear();
+    settlingCloseoutReceipts.clear();
   });
 
   const scheduleDuplexCloseoutResume = (owner: BuddyOwner, checkpoint: DuplexCloseoutCheckpoint,
@@ -25085,28 +25087,34 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && prior.inputRevision === item?.inputRevision && item.archivedAt === undefined && !result.failed
       && result.conclusion?.trim() && result.evidence?.trim()) {
       const { parent, rootId } = result;
-      const settled = await buddyActivities.resolveDirectResult(result, { goalReceipt: result.conclusion }, buddyReceiptPorts(owner));
-      if (!settled) return;
-      await waitForAgentBotBarrier(() => closeoutSessionBusy(result.sessionId), AbortSignal.timeout(35000));
-      assertOwner();
-      await agentBotDuplex.dispatchCloseout(parent, rootId, async () => {
-        const profile = await readLocalBuddy(owner, parent);
-        const latest = await loadActivityCloseout(owner, parent, rootId, profile);
-        const task = latest.projects.find(p => p.activityId === result.activityId);
-        if (!task?.delivery || task.delivery.uncertain || task.view.phase !== 'completed' || !task.evidence
-          || latest.item?.closeout?.id !== prior.id || latest.item.inputRevision !== prior.inputRevision
-          || task.sessionId !== result.sessionId || latest.item.archivedAt !== undefined || !profile.duplex
-          || profile.session.permissionMode !== start.session.permissionMode) return { mode: 'done', result: 'changed' };
-        stage.receipts = [...stage.receipts.filter(r => r.id !== task.activityId),
-          { id: task.activityId, revision: task.view.revision, delivery: task.delivery.clientId,
-            conclusion: result.conclusion!.slice(0, 2000), evidence: task.evidence.slice(0, 2000) }];
-        stage.waiting = undefined;
-        if (!await writeAgentBotActivityCloseout(owner, parent, rootId, prior)) return { mode: 'done', result: 'changed' };
-        return { mode: 'agent', start: (signal, routing) => publishActivityCloseout({
-          owner, start: profile, sessionId: parent, rootId, signal, intent: 'closeout_only', manual: true,
-          updatedAt: latest.item!.updatedAt,
-        }, prior.resultId!, routing, prior.archiveAfterCloseout === true) };
-      }, true);
+      settlingCloseoutReceipts.add(prior.id);
+      try {
+        const settled = await buddyActivities.resolveDirectResult(result, { goalReceipt: result.conclusion }, buddyReceiptPorts(owner));
+        if (!settled) return;
+        await waitForAgentBotBarrier(() => closeoutSessionBusy(result.sessionId), AbortSignal.timeout(35000));
+        assertOwner();
+        await agentBotDuplex.dispatchCloseout(parent, rootId, async () => {
+          const profile = await readLocalBuddy(owner, parent);
+          const latest = await loadActivityCloseout(owner, parent, rootId, profile);
+          const task = latest.projects.find(p => p.activityId === result.activityId);
+          if (!task?.delivery || task.delivery.uncertain || task.view.phase !== 'completed' || !task.evidence
+            || latest.item?.closeout?.id !== prior.id || latest.item.inputRevision !== prior.inputRevision
+            || task.sessionId !== result.sessionId || latest.item.archivedAt !== undefined || !profile.duplex
+            || profile.session.permissionMode !== start.session.permissionMode) return { mode: 'done', result: 'changed' };
+          stage.receipts = [...stage.receipts.filter(r => r.id !== task.activityId),
+            { id: task.activityId, revision: task.view.revision, delivery: task.delivery.clientId,
+              conclusion: result.conclusion!.slice(0, 2000), evidence: task.evidence.slice(0, 2000) }];
+          stage.waiting = undefined;
+          if (!await writeAgentBotActivityCloseout(owner, parent, rootId, prior)) return { mode: 'done', result: 'changed' };
+          return { mode: 'agent', start: (signal, routing) => publishActivityCloseout({
+            owner, start: profile, sessionId: parent, rootId, signal, intent: 'closeout_only', manual: true,
+            updatedAt: latest.item!.updatedAt,
+          }, prior.resultId!, routing, prior.archiveAfterCloseout === true) };
+        }, true);
+      } finally {
+        settlingCloseoutReceipts.delete(prior.id);
+        owner.notify(start.botId);
+      }
       return;
     }
 
@@ -26351,13 +26359,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       rootId, rootIds: query.rootIds, undelivered: paginated, exhaustive: true,
     });
     if (query.executionSessionId && !projects.some(project => project.sessionId === query.executionSessionId)) return [];
+    const activityRunning = (id: string) => nativeActivityQueues.has(id) || isSessionInTurn(id) || maker.getSession(id)?.isTurnRunning() === true;
     const rows = await readAgentBotActivityInbox(owner.db, {
       sessionId, rootId, rootIds: query.rootIds, olderThan: query.olderThan, archived: query.archived, transcript: query.transcript,
     }, { botId: original.botId, clearedAt: original.session.clearedAt, execution: executionRuntime }, paginated ? {
       active: projects,
       loadPage: rootIds => buddyActivities.listDuplexProjects(sessionId, ports, { rootIds, exhaustive: true }),
-    } : projects, owner.pending,
-    id => nativeActivityQueues.has(id) || isSessionInTurn(id) || maker.getSession(id)?.isTurnRunning() === true);
+    } : projects, owner.pending, activityRunning);
     const detail = rows[0];
     if (detail && query.transcript) {
       const materials = new Set<string>();
@@ -26402,7 +26410,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (archivedTotal !== undefined) owner.assertCurrent();
     return rows.map((row, index) => ({
       ...(runningCloseouts.has(closeoutKey(original.botId, sessionId, row.rootId))
-        ? { ...row, closeoutInProgress: true } : row),
+        || row.closeout?.phase === 'pending' && !row.closeout.failure && settlingCloseoutReceipts.has(row.closeout.id)
+        ? { ...row, closeoutInProgress: true }
+        : waitingForCloseoutTask(row, id => !owner.pending(id) && activityRunning(id))
+          ? { ...row, closeoutInProgress: true, closeoutWaitingForTask: true } : row),
       ...(index === 0 && archivedTotal !== undefined ? { archivedTotal } : {}),
     }));
   });

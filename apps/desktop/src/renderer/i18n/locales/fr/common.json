@@ -17086,6 +17086,7 @@
       "closeout": "Clore l’activité",
       "closeoutRetry": "Réessayer de clore l’activité",
       "closing": "Clôture en cours…",
+      "waitingForCloseoutTask": "En attente de la clôture de la tâche",
       "closeoutPending": "Vous pouvez vérifier les points restants et poursuivre.",
       "coordinationFallback": "La coordination est terminée, mais aucun résumé n’a été produit. Ouvrez les activités pour consulter les résultats vérifiés.",
       "closeoutFailed": "Impossible de clore l’activité",

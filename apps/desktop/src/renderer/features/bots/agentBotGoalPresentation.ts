@@ -199,7 +199,10 @@ export function matchesGoalFilters(
     .some(value => value.toLocaleLowerCase().includes(needle));
 }
 
-export function goalStatusLabelKey(kind: GoalStatusKind): string {
+export function goalStatusLabelKey(kind: GoalStatusKind, item?: AgentBotActivityItem): string {
+  if (kind === 'pending_delivery' && item?.closeoutInProgress) {
+    return item.closeoutWaitingForTask ? 'bots.activity.waitingForCloseoutTask' : 'bots.activity.closing';
+  }
   switch (kind) {
     case 'waiting':
       return 'bots.activity.statusLabels.waiting';
@@ -263,6 +266,7 @@ export function goalStatusExplanationKey(item: AgentBotActivityItem): string {
   if (kind === 'archived') return 'bots.activity.statusHints.archived';
   if (kind === 'blocked') {
     if (item.lifecycle?.phase === 'failed') return 'bots.activity.lifecycleArchiveFailed';
+    if (item.closeout?.failure) return `bots.activity.closeoutFailure.${item.closeout.failure}`;
     return 'bots.activity.statusHints.blocked';
   }
   if (kind === 'dispatch_failed') return 'bots.activity.statusHints.dispatchFailed';
@@ -270,6 +274,7 @@ export function goalStatusExplanationKey(item: AgentBotActivityItem): string {
   if (kind === 'paused') return 'bots.activity.statusHints.paused';
   if (kind === 'retrying') return 'bots.activity.statusHints.retrying';
   if (kind === 'waiting_system') return 'bots.activity.waitingSystemHint';
+  if (kind === 'pending_delivery' && item.closeoutInProgress) return goalStatusLabelKey(kind, item);
   if (kind === 'pending_delivery') return item.goalLoop?.state === 'waiting_delivery' && !isLifecycleTransitioning(item)
     ? 'bots.activity.statusLabels.pendingDelivery' : 'bots.activity.statusHints.pendingDelivery';
   if (kind === 'waiting') return 'bots.activity.statusHints.waiting';

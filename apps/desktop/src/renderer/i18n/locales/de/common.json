@@ -16931,6 +16931,7 @@
       "closeout": "Aktivität abschließen",
       "closeoutRetry": "Abschluss erneut versuchen",
       "closing": "Aktivität wird abgeschlossen…",
+      "waitingForCloseoutTask": "Warten auf den Abschluss der Aufgabe",
       "closeoutPending": "Offene Punkte prüfen und fortsetzen.",
       "coordinationFallback": "Die Koordination ist abgeschlossen, aber es konnte keine Zusammenfassung erzeugt werden. Öffne die Aktivitäten, um die geprüften Ergebnisse zu sehen.",
       "closeoutFailed": "Aktivität konnte nicht abgeschlossen werden",

@@ -16848,6 +16848,7 @@
       "closeout": "收尾",
       "closeoutRetry": "再行收尾",
       "closing": "方收此事…",
+      "waitingForCloseoutTask": "待其事收畢",
       "closeoutPending": "尚有待處之事，可續收。",
       "coordinationFallback": "協調已畢，然未能成總述。可於目標中閱已核之實。",
       "closeoutFailed": "未能收此事",
