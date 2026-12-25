@@ -142,6 +142,7 @@ export function writeAgentBotActivityArchive(
 }
 
 interface CloseoutWriteGuard {
+  corrections?: { input: string; delivery: string }[];
   clearedAt: number | null;
   inputRevision: string;
   replyId?: string;
@@ -227,7 +228,20 @@ function closeoutGuard(sessionId: string, rootId: string, guard: CloseoutWriteGu
         and json_extract(${meta}, '$.buddyParallel.receipt') is null
         and json_extract(${meta}, '$.buddyParallel.systemEvent') is null)
         or exists (select 1 from ${targets} as target where json_extract(target.value, '$.rootId') = ${rootId}
-          and json_extract(target.value, '$.state') in ('accepted', 'running'))))
+          and json_extract(target.value, '$.state') in ('accepted', 'running')
+          and not (json_extract(target.value, '$.state') = 'running'
+            and coalesce(json_extract(target.value, '$.delegated'), 0) = 1
+            and json_extract(target.value, '$.pendingControl') is null
+            and exists (select 1 from json_each(${JSON.stringify(guard.corrections ?? [])}) as correction
+              join ${messages} as closeout_reply on ${closeoutReply.sessionId} = ${sessionId}
+                and ${closeoutReply.clientId} = json_extract(correction.value, '$.delivery')
+              where json_extract(correction.value, '$.input') = ${closeoutInput.clientId}
+                and ${closeoutReply.role} = 'assistant' and ${closeoutReply.rewindAt} is null
+                and (${guard.clearedAt} is null or ${closeoutReply.createdAt} > ${guard.clearedAt})
+                and json_extract(${replyMeta}, '$.turnCompleted') = 1
+                and json_extract(${replyMeta}, '$.replyToClientId') = ${closeoutInput.clientId}
+                and json_extract(${replyMeta}, '$.buddyParallel.messageKind') = 'delivery'
+                and json_extract(${replyMeta}, '$.buddyParallel.rootId') = ${rootId})))))
     ${replyGuard}
     ${expectedExecutions}`;
 }

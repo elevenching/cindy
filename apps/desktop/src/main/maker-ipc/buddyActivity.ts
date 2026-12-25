@@ -2512,3 +2512,5 @@ export async function noteBuddyActivityInteraction(
       : input.pending,
     undefined, undefined, questionSource);
 }
+
+export { activityId as buddyDispatchId };

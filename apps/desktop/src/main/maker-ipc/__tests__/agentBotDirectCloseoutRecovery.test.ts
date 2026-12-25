@@ -427,3 +427,30 @@ async function inventoryFor(f: Awaited<ReturnType<typeof createRecoveryScenario>
   }));
   return { executions, temporary: [] };
 }
+
+it('only reconciles a delegated running input with its exact visible delivery under the same input revision', async () => {
+  const owner = { client: { drizzle: db } as unknown as DbClient, assertCurrent() {} };
+  const target = { rootId: ROOT_ID, state: 'running', delegated: true };
+  insertMessage('root', 'lead', ROOT_ID, 'user', 'check', JSON.parse(meta(target, 'running')), 1);
+  const revision = String((sqlite.prepare("select rowid as n from messages where id='root'").get() as { n: number }).n) + ':1';
+  const receipt = { id: 'r', phase: 'completed' as const, updatedAt: 1, inputRevision: revision, items: [] };
+  const commit = () => writeAgentBotActivityCloseout(owner, 'lead', ROOT_ID, receipt, {
+    botId: 'bot', clearedAt: null, inputRevision: revision, beforeWrite() {},
+    corrections: [{ input: ROOT_ID, delivery: 'delivery' }],
+  });
+  expect(await commit()).toBe(false);
+  const proof = (replyToClientId: string) => JSON.stringify({ replyToClientId, turnCompleted: true,
+    buddyParallel: { rootId: ROOT_ID, messageKind: 'delivery' } });
+  insertMessage('answer', 'lead', 'delivery', 'assistant', 'checked', JSON.parse(proof('other')), 2);
+  expect(await commit()).toBe(false);
+  sqlite.prepare("update messages set agent_meta=? where id='answer'").run(proof(ROOT_ID));
+  expect(await commit()).toBe(true);
+  sqlite.prepare("update messages set rewind_at=3 where id='answer'").run();
+  expect(await commit()).toBe(false);
+  sqlite.prepare("update messages set rewind_at=null where id='answer'").run();
+  sqlite.prepare("update messages set agent_meta=? where id='root'").run(meta({ ...target, delegated: false }, 'running'));
+  expect(await commit()).toBe(false);
+  sqlite.prepare("update messages set agent_meta=? where id='root'").run(meta(target, 'running'));
+  insertMessage('new', 'lead', 'next', 'user', 'more work', JSON.parse(meta(target, 'running')), 4);
+  expect(await commit()).toBe(false);
+});

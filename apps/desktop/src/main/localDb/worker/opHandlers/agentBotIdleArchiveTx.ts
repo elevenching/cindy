@@ -108,6 +108,33 @@ export function archiveIdleAgentBotActivity(
         const signedOff = db.prepare(`SELECT 1 WHERE json_extract(?, ?) = 'completed' AND json_extract(?, ?) = ?`)
           .get(rootMeta, closeoutPath + '.phase', rootMeta, closeoutPath + '.inputRevision', args.closeoutRevision);
         const ended = args.retiredExecutions ?? [];
+        const stage = db.prepare('SELECT json_extract(?, ?) AS value')
+          .get(rootMeta, closeoutPath + '.manualStage') as { value: string | null };
+        if (stage.value) {
+          const stale = db.prepare(`SELECT 1 FROM bot_delegations b
+            WHERE b.parent_session_id = ? AND b.requesting_bot_id = ? AND b.child_session_id IS NOT NULL
+              AND json_extract(CASE WHEN json_valid(b.context_refs_json) THEN b.context_refs_json END, '$.duplex.rootId') = ?
+              AND b.child_session_id NOT IN (SELECT value FROM json_each(?))
+              AND NOT EXISTS (SELECT 1 FROM json_each(?, '$.receipts') r
+                JOIN messages m ON m.session_id = b.parent_session_id AND m.client_id = json_extract(r.value, '$.delivery')
+                WHERE b.id = 'activity:' || json_extract(r.value, '$.id')
+                  AND b.run_sequence = json_extract(r.value, '$.revision')
+                  AND m.role = 'assistant' AND m.rewind_at IS NULL AND (? IS NULL OR m.created_at > ?)
+                  AND json_extract(m.agent_meta, '$.turnCompleted') = 1
+                  AND json_extract(m.agent_meta, '$.buddyParallel.rootId') = ?
+                  AND json_extract(m.agent_meta, '$.buddyParallel.messageKind') = 'delivery') LIMIT 1`)
+            .get(parent, botId, rootId, JSON.stringify(ended.map(task => task.sessionId)), stage.value, clearedAt, clearedAt, rootId);
+          if (stale) return { archived: false, sessions: [] };
+          const lostProof = db.prepare(`SELECT 1 FROM json_each(?, '$.corrections') c WHERE NOT EXISTS (
+            SELECT 1 FROM messages m WHERE m.session_id = ? AND m.client_id = json_extract(c.value, '$.delivery')
+              AND m.role = 'assistant' AND m.rewind_at IS NULL AND (? IS NULL OR m.created_at > ?)
+              AND json_extract(m.agent_meta, '$.turnCompleted') = 1
+              AND json_extract(m.agent_meta, '$.replyToClientId') = json_extract(c.value, '$.input')
+              AND json_extract(m.agent_meta, '$.buddyParallel.rootId') = ?
+              AND json_extract(m.agent_meta, '$.buddyParallel.messageKind') = 'delivery') LIMIT 1`)
+            .get(stage.value, parent, clearedAt, clearedAt, rootId);
+          if (lostProof) return { archived: false, sessions: [] };
+        }
         if (ended.length) {
           const unchangedEnd = db.prepare(`SELECT 1 FROM bot_delegations b JOIN sessions s ON s.id = b.child_session_id
             WHERE b.parent_session_id = ? AND b.requesting_bot_id = ? AND json_extract(b.context_refs_json, '$.duplex.rootId') = ?

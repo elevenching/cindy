@@ -1,3 +1,4 @@
+import { manualDecision, manualReviewPrompt, type ManualStage } from './agentBotManualCloseout.js';
 import { resolutionFor, type CloseoutResource } from './agentBotCloseoutResources.js';
 import { goalDispatchTarget, isGoalDispatch, type GoalTask, type GoalDispatchAction, type goalObjective } from './agentBotGoalContext.js';
 import type { ProjectObservation } from './agentBotProjectFacts.js';
@@ -1038,4 +1039,24 @@ export async function reconcileWaitingGoalReceipts(owner: AgentBotGoalLoopOwner,
       ports.schedule(sessionId, rootId);
     }
   }
+}
+
+export async function reviewManualGoalPhase(input: {
+  stage: ManualStage;
+  eligible: string[];
+  loop?: AgentBotGoalLoop;
+  readFacts(loop: AgentBotGoalLoop): Promise<AgentBotGoalLoopFacts>;
+  review(prompt: string): Promise<string>;
+  evidence: unknown;
+}) {
+  const { stage, eligible, loop } = input;
+  const facts = loop && await input.readFacts(loop);
+  if (facts && (facts.busy || facts.unroutedInputs || facts.archived || facts.planMode || facts.scheduledWait)) return;
+  const raw = await input.review(manualReviewPrompt(stage, {
+    priorRequirement: loop?.requirement, priorOutcome: loop?.progress.summary, eligible, facts, evidence: input.evidence,
+  }));
+  const decision = manualDecision(raw, eligible, stage);
+  if (loop && facts && !sameGoalDecisionFacts(facts, await input.readFacts(loop))) return;
+  if (decision.action === 'complete' && facts?.executions.some(task => !hasGoalVerification(task))) return;
+  return decision;
 }

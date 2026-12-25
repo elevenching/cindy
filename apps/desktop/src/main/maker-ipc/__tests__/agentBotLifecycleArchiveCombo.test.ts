@@ -153,7 +153,7 @@ it('settles the lifecycle source input with archive so pending/changed closeout 
   expect(send).not.toHaveBeenCalled(); expect(publish).not.toHaveBeenCalled(); expect(closeoutPort).not.toHaveBeenCalled();
 });
 
-async function setupVerifiedCloseoutArchive(options: { extraUnrouted?: boolean } = {}) {
+async function setupVerifiedCloseoutArchive(options: { extraUnrouted?: boolean; manualStage?: unknown } = {}) {
   const rootId = 'root-closeout';
   const executionId = 'exec-closeout';
   sqlite.prepare("INSERT INTO sessions(id,source,status,created_by_session,archived_at) VALUES (?,'desktop','active',?,NULL)")
@@ -177,7 +177,7 @@ async function setupVerifiedCloseoutArchive(options: { extraUnrouted?: boolean }
   }
   const [item] = await readAgentBotActivityInbox(db, { sessionId: 'lead', rootId }, { botId: 'bot', clearedAt: null }, [], () => false);
   expect(item?.inputRevision).toMatch(/:3$/);
-  const closeout = { id: 'closeout-1', phase: 'completed', mode: 'agent', goalStatus: 'completed',
+  const closeout = { id: 'closeout-1', phase: 'completed', mode: 'agent', goalStatus: 'completed', manualStage: options.manualStage,
     updatedAt: item!.updatedAt, inputRevision: item!.inputRevision!, items: [] };
   sqlite.prepare("UPDATE messages SET agent_meta=? WHERE id='root'")
     .run(JSON.stringify({ ...baseMeta, agentBotCloseout: closeout }));
@@ -242,4 +242,20 @@ it('archives a stopped, replaced attempt without claiming success and detects co
   expect(sqlite.prepare("SELECT status FROM sessions WHERE id='old'").get()).toEqual({ status: 'archived' });
   expect(sqlite.prepare("SELECT status,completion_delivered_at FROM bot_delegations WHERE child_session_id='old'").get())
     .toEqual({ status: 'failed', completion_delivered_at: null });
+});
+
+it('revalidates task revisions and historical delivery evidence inside manual archive', async () => {
+  const { rootId, archive } = await setupVerifiedCloseoutArchive({ manualStage: {
+    receipts: [{ id: 'exec-closeout', revision: 1, delivery: 'result' }],
+    corrections: [{ input: 'source', delivery: 'original' }],
+  } });
+  const publish = (id: string) => sqlite.prepare("INSERT INTO messages(id,session_id,client_id,role,content,agent_meta,created_at) VALUES (?,'lead',?,'assistant','{}',?,50)")
+    .run(id, id, JSON.stringify({ turnCompleted: true, replyToClientId: 'source', buddyParallel: { rootId, messageKind: 'delivery' } }));
+  publish('result');
+  expect(archive().archived).toBe(false);
+  publish('original');
+  sqlite.exec('UPDATE bot_delegations SET run_sequence=2');
+  expect(archive().archived).toBe(false);
+  sqlite.exec('UPDATE bot_delegations SET run_sequence=1');
+  expect(archive().archived).toBe(true);
 });

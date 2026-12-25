@@ -24,6 +24,7 @@ import {
   MAX_AGENT_BOT_GOAL_LOOP_RETRIES,
   readAgentBotGoalLoop,
   readAgentBotGoalLoopDecision,
+  reviewManualGoalPhase,
   readAgentBotGoalLoopsFromMeta,
   writeAgentBotGoalLoop,
   type AgentBotGoalLoop,
@@ -1490,4 +1491,26 @@ it('scopes a previous owner to release without granting general project work', a
   const decision = readAgentBotGoalLoopDecision('{"action":"resolve","taskId":"older","summary":"释放预览服务"}');
   expect(authorizeAgentBotGoalLoopDecision(loop, decision, facts).ok).toBe(true);
   expect(authorizeAgentBotGoalLoopDecision(loop, { ...decision, action: 'advance' }, facts).ok).toBe(false);
+});
+
+it('reviews a manual closeout after delivery and rejects facts that changed during review', async () => {
+  const loop = createAgentBotGoalLoop({ rootId: ROOT, sourceInputId: SOURCE, requirement: 'deliver', permissionMode: 'ask' });
+  loop.state = 'satisfied';
+  const input = {
+    loop, stage: { original: [], receipts: [], conflicts: [], corrections: [], checks: 0, permission: 'ask' },
+    evidence: { staleInput: 'running' }, eligible: ['task'],
+    readFacts: async () => baseFacts(),
+    review: async (prompt: string) => {
+      expect(prompt).toContain('staleInput');
+      expect(prompt).toContain('Sample verified');
+      return JSON.stringify({ action: 'complete', summary: 'Verified both deliveries' });
+    },
+  };
+  expect((await reviewManualGoalPhase(input))?.action).toBe('complete');
+  expect(loop.state).toBe('satisfied');
+  let reads = 0;
+  expect(await reviewManualGoalPhase({ ...input, readFacts: async () => baseFacts({ busy: ++reads > 1 }) })).toBeUndefined();
+  expect(await reviewManualGoalPhase({ ...input, readFacts: async () => baseFacts({ unroutedInputs: true }) })).toBeUndefined();
+  expect((await reviewManualGoalPhase({ ...input, review: async () =>
+    JSON.stringify({ action: 'investigate', summary: 'Inspect uncertain proof', taskId: 'task' }) }))?.action).toBe('investigate');
 });
