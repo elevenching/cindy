@@ -2603,6 +2603,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             quote={quoteDraft ? { view: quoteDraft, display: resolveBotGroupQuote(quoteDraft, quoteSources) } : null}
             onQuoteChange={setQuoteDraft}
             onQuoteAccepted={acceptQuote}
+            onLocateQuote={onLocateQuote}
             onSending={onSending}
             onDraftEditing={pauseMentionReading}
             aboveCard={group.assistantDeviceWaits?.length ? <BotGroupAssistantDeviceCard group={group} /> : null}

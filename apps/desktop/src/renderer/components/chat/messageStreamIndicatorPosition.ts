@@ -1,4 +1,5 @@
 const DEFAULT_BOTTOM_PADDING_PX = 200;
+const FLOW_COMPOSER_BOTTOM_PADDING_PX = 16;
 const LEGACY_STATUS_ROW_OFFSET_PX = 56;
 const MIN_BOTTOM_OFFSET_PX = 12;
 const COMPOSER_GAP_PX = 6;
@@ -21,10 +22,31 @@ export function resolveMessageStreamIndicatorBottomOffset({
   return Math.max(resolvedBottomPadding - LEGACY_STATUS_ROW_OFFSET_PX, MIN_BOTTOM_OFFSET_PX);
 }
 
+export function resolveFlowComposerStreamInsets({
+  regionHeight,
+  overlayHeight,
+  bottomCenterClearanceOffset,
+}: {
+  regionHeight: number;
+  overlayHeight: number;
+  bottomCenterClearanceOffset?: number;
+}): { bottomPadding: number; bottomCenterClearanceOffset: number } {
+  const approvalOverflow = Math.max(0, overlayHeight - regionHeight);
+  const indicatorOverflow =
+    bottomCenterClearanceOffset != null
+      ? Math.max(0, bottomCenterClearanceOffset - regionHeight)
+      : 0;
+  return {
+    bottomPadding: FLOW_COMPOSER_BOTTOM_PADDING_PX + approvalOverflow,
+    bottomCenterClearanceOffset: indicatorOverflow,
+  };
+}
+
 export function measureMessageStreamInsets(overlayEl: HTMLElement) {
-  let overlayHeight = overlayEl.offsetHeight;
+  const regionHeight = overlayEl.offsetHeight;
+  let overlayHeight = regionHeight;
   const composerStack = overlayEl.querySelector<HTMLElement>(COMPOSER_STACK_SELECTOR);
-  if (!composerStack) return { overlayHeight, bottomCenterClearanceOffset: undefined };
+  if (!composerStack) return { regionHeight, overlayHeight, bottomCenterClearanceOffset: undefined };
 
   const bottom = overlayEl.getBoundingClientRect().bottom;
   let clearanceTop = composerStack.getBoundingClientRect().top;
@@ -45,7 +67,7 @@ export function measureMessageStreamInsets(overlayEl: HTMLElement) {
     if (planFlyoutRect.height > 0) clearanceTop = Math.min(clearanceTop, planFlyoutRect.top);
   }
 
-  return { overlayHeight, bottomCenterClearanceOffset: bottom - clearanceTop };
+  return { regionHeight, overlayHeight, bottomCenterClearanceOffset: bottom - clearanceTop };
 }
 
 export function getMessageStreamIndicatorResizeTargets(overlayEl: HTMLElement): HTMLElement[] {

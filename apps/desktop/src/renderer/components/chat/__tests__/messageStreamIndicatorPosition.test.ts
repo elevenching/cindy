@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   getMessageStreamIndicatorResizeTargets,
   measureMessageStreamInsets,
+  resolveFlowComposerStreamInsets,
   resolveMessageStreamIndicatorBottomOffset,
 } from '../messageStreamIndicatorPosition';
 
@@ -132,5 +133,46 @@ describe('resolveMessageStreamIndicatorBottomOffset', () => {
       centerGroup,
       planFlyout,
     ]);
+  });
+});
+
+describe('resolveFlowComposerStreamInsets', () => {
+  it('anchors the stream tail and indicator directly above a normal flow composer', () => {
+    const insets = resolveFlowComposerStreamInsets({
+      regionHeight: 140,
+      overlayHeight: 140,
+      bottomCenterClearanceOffset: 140,
+    });
+    expect(insets).toEqual({
+      bottomPadding: 16,
+      bottomCenterClearanceOffset: 0,
+    });
+    expect(resolveMessageStreamIndicatorBottomOffset(insets)).toBe(6);
+  });
+
+  it('keeps the message tail and indicator above a protruding floating approval', () => {
+    const insets = resolveFlowComposerStreamInsets({
+      regionHeight: 140,
+      overlayHeight: 270,
+      bottomCenterClearanceOffset: 270,
+    });
+    expect(insets).toEqual({
+      bottomPadding: 146,
+      bottomCenterClearanceOffset: 130,
+    });
+    expect(resolveMessageStreamIndicatorBottomOffset(insets)).toBe(136);
+  });
+
+  it('raises only the indicator for an expanded plan flyout', () => {
+    const insets = resolveFlowComposerStreamInsets({
+      regionHeight: 140,
+      overlayHeight: 140,
+      bottomCenterClearanceOffset: 420,
+    });
+    expect(insets).toEqual({
+      bottomPadding: 16,
+      bottomCenterClearanceOffset: 280,
+    });
+    expect(resolveMessageStreamIndicatorBottomOffset(insets)).toBe(286);
   });
 });

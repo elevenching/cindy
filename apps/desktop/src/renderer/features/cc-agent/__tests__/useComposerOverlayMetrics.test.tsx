@@ -97,15 +97,15 @@ describe('useComposerOverlayMetrics', () => {
     render(<Probe overlay={overlay} />);
     (globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = false;
     expect(resizeObserved).toContain(approval);
-    expect(latest).toEqual({ overlayHeight: 278, bottomCenterClearanceOffset: 278 });
+    expect(latest).toEqual({ regionHeight: 236, overlayHeight: 278, bottomCenterClearanceOffset: 278 });
 
     panelRect.mockReturnValue(new DOMRect(0, 290.5, 600, 281.5));
     for (const callback of resizeCallbacks) callback();
-    expect(latest).toEqual({ overlayHeight: 430, bottomCenterClearanceOffset: 429.5 });
+    expect(latest).toEqual({ regionHeight: 236, overlayHeight: 430, bottomCenterClearanceOffset: 429.5 });
 
     panelRect.mockReturnValue(new DOMRect(0, 500, 600, 72));
     for (const callback of resizeCallbacks) callback();
-    expect(latest).toEqual({ overlayHeight: 236, bottomCenterClearanceOffset: 220 });
+    expect(latest).toEqual({ regionHeight: 236, overlayHeight: 236, bottomCenterClearanceOffset: 220 });
 
     panelRect.mockReturnValue(new DOMRect(0, 442, 600, 130));
     for (const callback of resizeCallbacks) callback();
@@ -114,12 +114,12 @@ describe('useComposerOverlayMetrics', () => {
     mutationCallback!();
     expect(resizeUnobserved).toContain(approval);
     for (const callback of resizeCallbacks) callback();
-    expect(latest).toEqual({ overlayHeight: 236, bottomCenterClearanceOffset: 140 });
+    expect(latest).toEqual({ regionHeight: 236, overlayHeight: 236, bottomCenterClearanceOffset: 140 });
 
     stack.append(approval);
     mutationCallback!();
     for (const callback of resizeCallbacks) callback();
-    expect(latest).toEqual({ overlayHeight: 278, bottomCenterClearanceOffset: 278 });
+    expect(latest).toEqual({ regionHeight: 236, overlayHeight: 278, bottomCenterClearanceOffset: 278 });
   });
 
   it('ignores inline and hidden approvals and only moves the indicator for a plan flyout', () => {
@@ -138,7 +138,7 @@ describe('useComposerOverlayMetrics', () => {
     vi.spyOn(plan, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 300, 600, 272));
     render(<Probe overlay={overlay} />);
     expect(resizeObserved).not.toContain(inline);
-    expect(latest).toEqual({ overlayHeight: 236, bottomCenterClearanceOffset: 420 });
+    expect(latest).toEqual({ regionHeight: 236, overlayHeight: 236, bottomCenterClearanceOffset: 420 });
   });
 
   it('commits a resized overlay inside the observer callback, before the next paint', () => {

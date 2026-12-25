@@ -4041,6 +4041,18 @@ describe('BotGroupChatView', () => {
       expect(screen.queryByTestId('bot-group-quote-preview')).toBeNull();
     });
 
+    it('locates and highlights the original message when clicking the composer quote preview', async () => {
+      const user = userEvent.setup();
+      renderView();
+      await user.click(await quoteButton());
+      const preview = screen.getByTestId('bot-group-quote-preview');
+      await user.click(within(preview).getByRole('button', { name: 'bots.groupChat.quote.jumpLabel:小满' }));
+      const target = document.querySelector('[data-bot-group-message-id="b1"]') as HTMLElement;
+      await waitFor(() => expect(target.querySelector('[data-group-locate-highlight]:not([hidden])')).not.toBeNull());
+      expect(document.activeElement).toBe(target);
+      expect(screen.getByTestId('bot-group-quote-preview')).toBeTruthy();
+    });
+
     it('keeps indented paste text and the picked namesake after quoting a list and editing again', async () => {
       const user = userEvent.setup();
       const group = detail({ serverBacked: true });

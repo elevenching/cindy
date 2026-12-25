@@ -255,6 +255,7 @@ import {
   readSendFollowCancelGeneration,
   tryRequestFollowLatest,
 } from '@/components/chat/autoFollowIntent';
+import { resolveFlowComposerStreamInsets } from '@/components/chat/messageStreamIndicatorPosition';
 import { useComposerOverlayMetrics } from './useComposerOverlayMetrics';
 import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import {
@@ -1749,7 +1750,11 @@ function CCAgentSessionContent({
   const overlayRef = useCallback((node: HTMLDivElement | null) => {
     setOverlayEl(node);
   }, []);
-  const { overlayHeight, bottomCenterClearanceOffset } = useComposerOverlayMetrics(overlayEl);
+  const composerOverlayMetrics = useComposerOverlayMetrics(overlayEl);
+  const {
+    bottomPadding: streamBottomPadding,
+    bottomCenterClearanceOffset: streamBottomCenterClearanceOffset,
+  } = resolveFlowComposerStreamInsets(composerOverlayMetrics);
   const [inlinePlanVisibilityState, setInlinePlanVisibilityState] = useState<{
     sessionId: string | undefined;
     value: InlinePlanVisibility | null;
@@ -7555,8 +7560,8 @@ function CCAgentSessionContent({
     isLoadingMore: effectiveIsLoadingMore || Boolean(activityTranscript?.loadingMore),
     hasMoreMessages: effectiveHasMoreMessages || Boolean(activityTranscript?.hasMore),
     historyWindowHasIsland,
-    bottomPadding: overlayHeight,
-    bottomCenterClearanceOffset,
+    bottomPadding: streamBottomPadding,
+    bottomCenterClearanceOffset: streamBottomCenterClearanceOffset,
     contentWidth: messageWidth,
     getContentWidth: getMessageWidth,
     focusMessageClientId: focusedMessageTarget?.clientId ?? null,
@@ -7571,9 +7576,10 @@ function CCAgentSessionContent({
     ownsHardwareScrollActions: ownsHardwareTaskActions,
     onInlinePlanVisibilityChange: handleInlinePlanVisibilityChange,
   };
+  const activeBotChatQuote = activityTranscript?.quoteContext ?? botChatQuote;
   const messageStreamEl = (
     <OrcaTeamCardActionsContext.Provider value={teamCardActions}>
-    <BotChatQuoteProvider value={activityTranscript?.quoteContext ?? botChatQuote}>
+    <BotChatQuoteProvider value={activeBotChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
     <RetainedSessionMessageStreams
       activeKey={streamInstanceKey}
@@ -8165,7 +8171,8 @@ function CCAgentSessionContent({
                       {pendingReplyQuote && quoteDraftKey && <BotChatQuoteComposerPreview composerKey={quoteDraftKey}
                         quote={pendingReplyQuote}
                         getMessage={id => activityTranscript?.quoteContext.getMessage(id) ?? getQuoteMessage(id)}
-                        names={botQuoteNames} />}
+                        names={botQuoteNames}
+                        onLocate={activeBotChatQuote ? () => activeBotChatQuote.locate(pendingReplyQuote.clientId) : undefined} />}
                     </>
                   ) : remoteMakeCards.handlesSession ? <SessionResourceCards state={remoteMakeCards} /> : undefined}
                   shortcutFocusKey={viewVisible

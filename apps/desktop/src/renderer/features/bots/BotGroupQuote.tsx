@@ -130,14 +130,37 @@ export function BotGroupQuoteBlock({
   );
 }
 
-export function BotGroupQuotePreview({ display, onRemove }: { display: BotGroupQuoteDisplay; onRemove: () => void }) {
+export function BotGroupQuotePreview({
+  display,
+  onLocate,
+  onRemove,
+}: {
+  display: BotGroupQuoteDisplay;
+  onLocate?: () => void;
+  onRemove: () => void;
+}) {
   const { t } = useTranslation();
   const removeLabel = t('bots.groupChat.quote.remove');
-  return (
-    <div data-testid="bot-group-quote-preview" data-quote-state={display.state} className="flex min-w-0 select-none items-center gap-2">
+  const canLocate = Boolean(onLocate) && display.state !== 'deleted';
+  const body = (
+    <>
       <ChatReplyIcon size={14} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
       <span aria-hidden className="h-4 w-0.5 shrink-0 bg-[var(--msg-blockquote-border)]" />
       <QuoteLines display={display} compact />
+    </>
+  );
+  return (
+    <div data-testid="bot-group-quote-preview" data-quote-state={display.state} className="flex min-w-0 select-none items-center gap-2">
+      {canLocate ? (
+        <button
+          type="button"
+          aria-label={t('bots.groupChat.quote.jumpLabel', { name: display.authorName, summary: botGroupQuoteSummary(display, t) })}
+          onClick={onLocate}
+          className="-my-1 -ml-1.5 flex min-h-6 min-w-0 flex-1 items-center gap-2 rounded-lg py-1 pl-1.5 pr-1 text-left outline-none transition-colors hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        >
+          {body}
+        </button>
+      ) : body}
       <Tip text={removeLabel}>
         <button
           type="button"

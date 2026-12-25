@@ -63,15 +63,17 @@ export function BotChatReplyTarget({ message, context, agentBotReplySourceIds, a
   );
 }
 
-export function BotChatQuoteComposerPreview({ composerKey, quote, getMessage, names }: {
+export function BotChatQuoteComposerPreview({ composerKey, quote, getMessage, names, onLocate }: {
   composerKey: string;
   quote: PendingBotReplyQuote;
   getMessage: (clientId: string) => ChatMessage | undefined;
   names: BotChatQuoteValue['names'];
+  onLocate?: () => void;
 }) {
   return (
     <div className="px-3 py-2">
       <BotGroupQuotePreview display={botReplyQuoteDisplay(quote, getMessage(quote.clientId), names)}
+        onLocate={onLocate}
         onRemove={() => setPendingBotReplyQuote(composerKey, null)} />
     </div>
   );

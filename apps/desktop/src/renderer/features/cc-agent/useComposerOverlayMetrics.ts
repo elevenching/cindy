@@ -7,11 +7,13 @@ import {
 } from '@/components/chat/messageStreamIndicatorPosition';
 
 export interface ComposerOverlayMetrics {
+  regionHeight: number;
   overlayHeight: number;
   bottomCenterClearanceOffset: number | undefined;
 }
 
 const INITIAL_METRICS: ComposerOverlayMetrics = {
+  regionHeight: 200,
   overlayHeight: 200,
   bottomCenterClearanceOffset: undefined,
 };
@@ -26,6 +28,7 @@ export function useComposerOverlayMetrics(overlayEl: HTMLElement | null): Compos
       const next = measureMessageStreamInsets(overlayEl);
       if (
         last &&
+        last.regionHeight === next.regionHeight &&
         last.overlayHeight === next.overlayHeight &&
         last.bottomCenterClearanceOffset === next.bottomCenterClearanceOffset
       ) {
@@ -34,6 +37,7 @@ export function useComposerOverlayMetrics(overlayEl: HTMLElement | null): Compos
       last = next;
       const apply = () =>
         setMetrics((previous) =>
+          previous.regionHeight === next.regionHeight &&
           previous.overlayHeight === next.overlayHeight &&
           previous.bottomCenterClearanceOffset === next.bottomCenterClearanceOffset
             ? previous

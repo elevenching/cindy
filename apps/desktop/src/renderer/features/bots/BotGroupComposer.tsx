@@ -205,6 +205,7 @@ export function BotGroupComposer({
   quote = null,
   onQuoteChange,
   onQuoteAccepted,
+  onLocateQuote,
   sendReply,
   onSendStart,
   onSendSettled,
@@ -242,6 +243,7 @@ export function BotGroupComposer({
   quote?: { view: BotGroupQuoteView; display: BotGroupQuoteDisplay } | null;
   onQuoteChange?: (quote: BotGroupQuoteView | null) => void;
   onQuoteAccepted?: (quote: BotGroupQuoteView) => void;
+  onLocateQuote?: (quote: BotGroupQuoteView) => void;
   sendReply?: (input: Omit<Parameters<ChatServerApi['reply']>[0], 'groupId' | 'rootId'>) => Promise<ChatServerResult<{ messageId: string }>>;
   onSendStart?: (message: BotGroupOutgoingMessage) => void;
   onSendSettled?: (clientId: string, outcome: BotGroupSendOutcome) => void;
@@ -1015,6 +1017,7 @@ export function BotGroupComposer({
           {quote && onQuoteChange ? (
             <BotGroupQuotePreview
               display={quote.display}
+              onLocate={onLocateQuote ? () => onLocateQuote(quote.view) : undefined}
               onRemove={() => {
                 onDraftEditing?.();
                 onQuoteChange(null);

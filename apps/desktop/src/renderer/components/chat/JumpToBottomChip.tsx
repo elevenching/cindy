@@ -30,14 +30,15 @@ export function JumpToBottomChip({
     >
       <button
         type="button"
+        data-wallpaper-opaque="true"
         aria-label={t('chat.jumpToBottom')}
         title={t('chat.jumpToBottom')}
         onClick={onClick}
         className={cn(
           'flex h-8 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5',
           'border border-[var(--msg-tool-card-border)]',
-          'bg-[hsl(var(--content-area))] shadow-[shadow:var(--shadow-menu)]',
-          'text-12 font-medium leading-none text-[var(--msg-tool-text)]',
+          'bg-[var(--surface-elevated)] shadow-[shadow:var(--shadow-menu)]',
+          'text-12 font-medium leading-none text-[var(--text-primary)]',
           'transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
           'hover:[background-image:linear-gradient(var(--cmd-palette-item-hover),var(--cmd-palette-item-hover))] active:scale-[0.98]',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[hsl(var(--ring))]',

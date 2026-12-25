@@ -21,7 +21,7 @@ import { useGroupAttachmentDrop } from '@/hooks/useGroupAttachmentDrop';
 import { ShareSelectionBar } from '@/components/chat/ShareSelectionBar';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
-import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, ChatServerApi } from '../../../shared/botGroupChat';
+import type { BotGroupAttachment, BotGroupDetail, BotGroupExecutionFailureView, BotGroupMemberView, BotGroupMessageView, BotGroupQuoteView, ChatServerApi } from '../../../shared/botGroupChat';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
 import { BotGroupSelectionQuoteButton } from './BotGroupSelectionQuoteButton';
 import { botGroupQuoteFromMessage, isBotGroupMessageQuotable, isBotGroupMessageEditable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
@@ -229,6 +229,13 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const mask = useGroupMask(group.id);
   const mentionHistory = useGroupMentionHistory(group.id);
   const [quoteFocus, setQuoteFocus] = useState<{ messageId: string; nonce: number; externalNonce?: number }>();
+  const locateThreadQuote = useCallback((quote: BotGroupQuoteView) => {
+    setQuoteFocus(previous => ({
+      messageId: quote.messageId,
+      nonce: (previous?.nonce ?? 0) - 1,
+      externalNonce: externalFocus?.nonce,
+    }));
+  }, [externalFocus?.nonce]);
   const focus: typeof externalFocus = quoteFocus && quoteFocus.externalNonce === externalFocus?.nonce ? quoteFocus : externalFocus;
   const locatedFocus = useMemo(() => focus && (focus.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === focus.messageId && entry.threadRootId === rootId))
     ? { ...focus, personalMention: true } : focus, [focus, mentionHistory?.unreadMentions, rootId]);
@@ -963,9 +970,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         } : undefined}
         quoteDisplay={message.quote ? isRoot ? resolveBotGroupQuote(message.quote, quoteSources)
           : resolveBotGroupQuote(message.quote, threadMessages, rootId) : undefined}
-        onLocateQuote={!isRoot ? quote => setQuoteFocus(previous => ({
-          messageId: quote.messageId, nonce: (previous?.nonce ?? 0) - 1, externalNonce: externalFocus?.nonce,
-        })) : undefined}
+        onLocateQuote={!isRoot ? locateThreadQuote : undefined}
         onChanged={onChanged}
         assistantEnabled={group.assistantEnabled}
         onMentionMember={!sharing ? onMentionMember : undefined}
@@ -1308,6 +1313,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               quote={quoteDraft ? { view: quoteDraft, display: resolveBotGroupQuote(quoteDraft, threadMessages, rootId) } : null}
               onQuoteChange={setQuoteDraft}
               onQuoteAccepted={acceptQuote}
+              onLocateQuote={locateThreadQuote}
               sendReply={sendReply}
               onSendStart={onSendStart}
               onSendSettled={onSendSettled}
